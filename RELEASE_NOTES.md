@@ -2,6 +2,10 @@
 
 ## NEXT RELEASE
 
+---
+
+## 1.3.2
+
 ### Fixes
 
 - **`maxDelivery` and `dlq: true` never worked — on any broker.** rhea decodes the AMQP `header` section flat (`message.delivery_count`), the way it decodes `properties`; the library rebuilt `properties` but read the redelivery counter from `message.header.delivery_count`, which was always absent. Every delivery looked like the first: retries were bounded only by the broker's own limit (RabbitMQ's `x-delivery-limit`, Artemis' `max-delivery-attempts`) or by nothing at all, and `dlq: true` never rejected. `@AmqpDeliveryCount()` and `@AmqpHeader()` were affected the same way.
