@@ -6,10 +6,15 @@ services:
       # Non-default host ports to avoid colliding with a local RabbitMQ.
       # Inside the container the broker still listens on 5672 / 15672.
       - "5674:5672"
+      - "5684:5671"   # AMQP over TLS — SASL PLAIN and SASL EXTERNAL
       - "15674:15672"
     volumes:
       - ./rabbitmq/definitions.json:/etc/rabbitmq/definitions.json:ro
       - ./rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+      # The image's own list plus rabbitmq_auth_mechanism_ssl (SASL EXTERNAL).
+      - ./rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
+      # Test PKI, from integration/tls/generate.sh.
+      - ./tls/generated:/etc/rabbitmq/tls:ro
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
       interval: 5s
@@ -18,24 +23,37 @@ services:
       start_period: 10s
 
   artemis:
-    image: apache/activemq-artemis:latest-alpine
+    # Artemis left ActiveMQ to become its own Apache project: releases are
+    # published as apache/artemis now (the old apache/activemq-artemis image
+    # stopped at 2.44). Pinned to an exact release — `latest` would move under
+    # the suite. 2.57.0 was the newest stable tag on Docker Hub (the one
+    # `latest` pointed at) when this was written.
+    image: apache/artemis:2.57.0-alpine
     container_name: nestjs-amqp-integ-artemis
     ports:
       - "5675:5672"   # AMQP
+      - "5685:5671"   # AMQP over TLS, SASL PLAIN
+      - "5695:5673"   # AMQP over TLS, client certificate + SASL EXTERNAL
       - "8161:8161"   # web console (handy for debug)
     environment:
       ARTEMIS_USER: artemis
       ARTEMIS_PASSWORD: artemis
-      # Accept anonymous SASL so the lib's auth-less connect works.
-      ANONYMOUS_LOGIN: "true"
-    # NOTE: we do NOT mount a custom broker.xml — the Apache image's entrypoint
-    # runs `artemis create` on first boot to generate /var/lib/artemis-instance,
-    # and mounting broker.xml under etc/ would short-circuit that init (exit
-    # 127). We rely on the default broker.xml (auto-create-queues = true) which
-    # covers all but the topology-heavy scenarios (multicast broadcast and
-    # DLX-routed DLQ) — those are .skip'd on Artemis with a comment.
+      # Every connection authenticates: a wrong password is refused instead of
+      # falling back to a guest identity (see artemis/login.config).
+      ANONYMOUS_LOGIN: "false"
+    volumes:
+      # The image's entrypoint runs `artemis create` on first boot, then copies
+      # every file of etc-override/ into the new instance's etc/. That is the
+      # supported way in: broker.properties is applied on top of the generated
+      # broker.xml (topology, dead letters, no auto-creation, TLS acceptors),
+      # login.config + cert-*.properties add the SASL EXTERNAL domain. Mounting
+      # a broker.xml under etc/ instead would make the entrypoint skip the
+      # instance creation altogether.
+      - ./artemis:/var/lib/artemis-instance/etc-override:ro
+      # Test PKI, from integration/tls/generate.sh.
+      - ./tls/generated:/var/lib/artemis-instance/tls:ro
     healthcheck:
-      # wget is part of busybox on the alpine image; curl may not be.
+      # wget is part of busybox on the alpine image; curl is not.
       test: ["CMD-SHELL", "wget -qO- http://localhost:8161/console/ >/dev/null 2>&1 || exit 1"]
       interval: 5s
       timeout: 5s
@@ -51,6 +69,8 @@ services:
     platform: linux/amd64
     ports:
       - "5676:5672"   # AMQP
+      - "5686:5671"   # AMQP over TLS, SASL PLAIN
+      - "5696:5673"   # AMQP over TLS, client certificate + SASL EXTERNAL
       - "8163:8080"   # HTTP management (handy for debug)
     environment:
       QPID_ADMIN_USER: admin
@@ -65,6 +85,9 @@ services:
       # `virtualHostInitialConfiguration`: the queues have to be declared in
       # the store itself. Qpid Broker-J creates nothing on its own.
       - ./qpid/default.json:/qpid-broker-j/work-override/default.json:ro
+      # Test PKI, from integration/tls/generate.sh — read in place by the
+      # NonJavaKeyStore / NonJavaTrustStore of config.json (plain PEM files).
+      - ./tls/generated:/qpid-broker-j/tls:ro
     healthcheck:
       # Basic auth is enabled on the management port, so the probe carries
       # credentials; a bare GET would answer 401 and read as unhealthy. The

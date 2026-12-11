@@ -118,4 +118,52 @@ describe('resolveAmqpOptions', () => {
       expect(r.brokers.get('unknown')).toBeUndefined();
     });
   });
+
+  describe('TLS and SASL', () => {
+    const cert = '-----BEGIN CERTIFICATE-----\n…';
+    const key = '-----BEGIN PRIVATE KEY-----\n…';
+
+    it('carries tls and saslMechanism through resolution', () => {
+      const r = resolveAmqpOptions({ url: 'amqps://broker', tls: { ca: 'ca', cert, key }, saslMechanism: 'EXTERNAL' });
+      const b = r.brokers.get('default')!;
+      expect(b.tls).toEqual({ ca: 'ca', cert, key });
+      expect(b.saslMechanism).toBe('EXTERNAL');
+    });
+
+    it('accepts amqps:// without tls options (public CAs)', () => {
+      expect(() => resolveAmqpOptions({ url: 'amqps://broker' })).not.toThrow();
+    });
+
+    it('refuses tls options on an amqp:// URL — they would be ignored', () => {
+      expect(() => resolveAmqpOptions({ url: 'amqp://broker', tls: { ca: 'ca' } })).toThrow(/need an amqps:\/\/ URL/);
+    });
+
+    it('refuses a URL that does not parse', () => {
+      expect(() => resolveAmqpOptions({ url: 'not a url' })).toThrow(/not a valid URL/);
+    });
+
+    it('refuses EXTERNAL over plain TCP', () => {
+      expect(() => resolveAmqpOptions({ url: 'amqp://broker', saslMechanism: 'EXTERNAL' })).toThrow(/needs an amqps:\/\/ URL/);
+    });
+
+    it('refuses EXTERNAL without a client certificate and key', () => {
+      expect(() => resolveAmqpOptions({ url: 'amqps://broker', saslMechanism: 'EXTERNAL' })).toThrow(/tls.cert and tls.key/);
+      expect(() => resolveAmqpOptions({ url: 'amqps://broker', saslMechanism: 'EXTERNAL', tls: { cert } })).toThrow(/tls.cert and tls.key/);
+    });
+
+    it('refuses EXTERNAL next to a username or password, in the options or in the URL', () => {
+      const tls = { cert, key };
+      expect(() => resolveAmqpOptions({ url: 'amqps://broker', saslMechanism: 'EXTERNAL', tls, username: 'u' })).toThrow(/remove the username \/ password/);
+      expect(() => resolveAmqpOptions({ url: 'amqps://u:p@broker', saslMechanism: 'EXTERNAL', tls })).toThrow(/remove the username \/ password/);
+    });
+
+    it('refuses PLAIN without a username', () => {
+      expect(() => resolveAmqpOptions({ url: 'amqp://broker', saslMechanism: 'PLAIN' })).toThrow(/needs a username/);
+      expect(() => resolveAmqpOptions({ url: 'amqp://u:p@broker', saslMechanism: 'PLAIN' })).not.toThrow();
+    });
+
+    it('refuses an unknown mechanism', () => {
+      expect(() => resolveAmqpOptions({ url: 'amqp://broker', saslMechanism: 'GSSAPI' as unknown as 'PLAIN' })).toThrow(/unknown saslMechanism 'GSSAPI'/);
+    });
+  });
 });

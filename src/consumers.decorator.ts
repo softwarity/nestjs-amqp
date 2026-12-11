@@ -68,18 +68,25 @@ export function Consume(address: string, arg2?: string | ConsumeOptions, arg3?: 
     throw new Error(`@Consume('${address}'): maxWindow must be >= 1 (got ${merged.maxWindow}).`);
   }
   validateRetryPolicy(address, merged.retryPolicy);
+  validateName(`@Consume('${address}')`, 'selector', merged.selector);
   return defineMetadata({ address, brokerName, kind: 'consume', options: merged });
 }
 
 /**
  * Mark a method as a **topic subscriber** on `address` — broadcast / pub-sub
  * semantics, each connected subscriber receives every message. The broker-side
- * queue MUST be `x-queue-type: stream`.
+ * destination MUST be a broadcast one: a stream queue on RabbitMQ, a
+ * multicast address on Artemis, an exchange on Qpid Broker-J.
  *
- * The framework attaches with `rabbitmq:stream-offset-spec: 'next'`, so the
- * subscriber only sees messages produced AFTER it connects (JMS topic-like
- * "ephemeral subscription"). Messages published while the subscriber is
- * disconnected are lost from its perspective.
+ * The subscriber only sees messages produced AFTER it connects (JMS
+ * topic-like "ephemeral subscription"; on RabbitMQ the framework attaches with
+ * `rabbitmq:stream-offset-spec: 'next'`). Messages published while it is
+ * disconnected are lost from its perspective — unless the subscription is
+ * `durable` (see {@link SubscribeOptions.durable}), where the broker keeps
+ * them for it.
+ *
+ * `selector` narrows what the broker delivers to this subscriber (see
+ * {@link SubscribeOptions.selector}).
  *
  * `maxDelivery`, `retryPolicy` and `dlq` are not exposed because streams
  * don't redeliver via the same mechanism as classic/quorum queues. If a
@@ -106,10 +113,14 @@ export function Subscribe(
     dlq: false,
     maxWindow: options?.maxWindow ?? SUBSCRIBE_DEFAULTS.maxWindow,
     streamOffset: 'next',
+    ...(options?.selector !== undefined && { selector: options.selector }),
+    ...(options?.durable !== undefined && { durable: options.durable }),
   };
   if (merged.maxWindow < 1) {
     throw new Error(`@Subscribe('${address}'): maxWindow must be >= 1 (got ${merged.maxWindow}).`);
   }
+  validateName(`@Subscribe('${address}')`, 'selector', merged.selector);
+  validateName(`@Subscribe('${address}')`, 'durable', merged.durable);
   return defineMetadata({ address, brokerName, kind: 'subscribe', options: merged });
 }
 
@@ -125,6 +136,15 @@ function splitArgs<O>(
 ): { brokerName: string | undefined; options: O | undefined } {
   if (typeof arg2 === 'string') return { brokerName: arg2, options: arg3 };
   return { brokerName: undefined, options: arg2 };
+}
+
+/** A selector or a subscription name is either absent or a real string: an
+ *  empty one would silently mean "no filter" / "not durable". */
+function validateName(where: string, option: 'selector' | 'durable', value: string | undefined): void {
+  if (value === undefined) return;
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new Error(`${where}: ${option} must be a non-empty string when set.`);
+  }
 }
 
 function validateRetryPolicy(address: string, policy: RetryPolicy): void {

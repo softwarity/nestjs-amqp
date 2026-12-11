@@ -2,6 +2,32 @@
 
 ## NEXT RELEASE
 
+### Fixes
+
+- **`maxDelivery` and `dlq: true` never worked — on any broker.** rhea decodes the AMQP `header` section flat (`message.delivery_count`), the way it decodes `properties`; the library rebuilt `properties` but read the redelivery counter from `message.header.delivery_count`, which was always absent. Every delivery looked like the first: retries were bounded only by the broker's own limit (RabbitMQ's `x-delivery-limit`, Artemis' `max-delivery-attempts`) or by nothing at all, and `dlq: true` never rejected. `@AmqpDeliveryCount()` and `@AmqpHeader()` were affected the same way.
+
+  Measured with a handler that always throws and `maxDelivery: 10`: **21** invocations on RabbitMQ (its delivery limit routed the message), **20** on Artemis (its own limit), **4 094 in 1.5 s** on Qpid Broker-J, which has none. Now: exactly 10 on all three, verified by a new integration scenario that fails without the fix. The RabbitMQ DLQ scenario had been passing for the wrong reason — the broker's limit, after 20 attempts — and now asserts exactly `maxDelivery` invocations.
+
+  This also withdraws two caveats that were this bug in disguise: Qpid Broker-J does increment `delivery-count` (retry works there), and so do RabbitMQ quorum queues.
+
+- **Shutting down while the broker was unreachable never returned.** `stop()` closed the connection only when it was open; one between two reconnect attempts — broker down, certificate refused — kept rhea reconnecting forever after the application closed, and the process never exited. Reconnection is now switched off and the connection closed in every state.
+
+- **The stream offset filter was silently dropped.** It was sent as a plain `{ descriptor, value }` object, which rhea encodes as a map rather than an AMQP described type: RabbitMQ ignored it (its attach echo came back empty), Qpid would have rejected it as a decode error. No visible effect so far — the offset used is `next`, RabbitMQ's default — but filters are now encoded as described types.
+
+### Changes
+
+- **Durable subscriptions — `@Subscribe(address, { durable: 'name' })`.** The broker keeps the subscription, and keeps queueing for it, while the subscriber is away; the backlog is delivered when it comes back. Shared between the instances of a service (each message processed once per service), on the wire the AMQP JMS mapping's shared durable subscription. Shutdown detaches the link instead of closing it, so the subscription survives a restart. Verified on Artemis (multicast address) and Qpid Broker-J (fanout exchange). RabbitMQ streams do not track a subscriber's position over AMQP 1.0: the library warns, and the documented RabbitMQ way — a queue per subscriber bound to an exchange, with `@Consume` — is what its scenario verifies.
+
+- **Selectors — `{ selector: "region = 'eu'" }` on `@Subscribe` and `@Consume`.** The broker delivers only the messages whose application properties match. Sent as a JMS selector (`apache.org:selector-filter:string`) to Artemis and Qpid, as an AMQP SQL filter (`amqp:sql-filter`) to RabbitMQ. A broker that does not echo the filter back on attach gets the consumer stopped with an error, never fed unfiltered traffic. RabbitMQ filters on stream queues only — and, measured on 4.4, echoes the filter on a quorum queue while ignoring it — so a selector on `@Consume` is refused there.
+
+- **TLS options — `tls: { ca, cert, key, passphrase, servername, rejectUnauthorized }`.** For `amqps://` URLs, handed to Node's `tls.connect()`; a private CA no longer needs a process-wide `NODE_EXTRA_CA_CERTS`. `amqps://` now defaults to port 5671 (it used 5672). `tls` on an `amqp://` URL throws at boot.
+
+- **Client-certificate authentication — `saslMechanism: 'EXTERNAL'`.** The certificate is the credential. Requires `amqps://`, `tls.cert` + `tls.key`, and no username / password; each refused at boot, so the identity can only be the certificate's. Verified on all three brokers, with an untrusted certificate refused.
+
+- **Topology manifest.** The Artemis snippet declares the reply address as a **multicast** address (it was an anycast queue, which only works with one instance); the Qpid snippet declares broadcast destinations and the reply address as fanout exchanges instead of a warning.
+
+- **Integration suite: Artemis brought to the same coverage as RabbitMQ, and beyond.** Artemis runs `apache/artemis:2.57.0-alpine` — the project left ActiveMQ and publishes under that name; the old image stopped at 2.44 — with its topology in `broker.properties`, applied on top of the image's generated `broker.xml` through its `etc-override/` folder: anycast queues, multicast addresses for broadcast and replies, a dead-letter address, auto-creation off, TLS acceptors. The two scenarios skipped until now — `@Subscribe` fan-out and DLQ — pass, and a missing destination now fails the attach as on the other brokers. Every broker runs 18 scenarios, none skipped: the previous 10, retry exhausted at exactly `maxDelivery`, and the external-subscriber set — `send()` across two instances, durable subscription, selector, 4 MiB message, TLS, SASL EXTERNAL, untrusted certificate. Qpid's broadcast destinations became fanout exchanges, which gives it real fan-out and multi-instance `send()`.
+
 ---
 
 ## 1.3.1

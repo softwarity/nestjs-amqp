@@ -2,23 +2,40 @@ import { Test, type TestingModule } from '@nestjs/testing';
 import { firstValueFrom } from 'rxjs';
 import { AmqpDestinations, AmqpModule, AmqpPublishError } from '../../src';
 import { TestHandlersModule } from '../fixtures/test-handlers';
-import { received, resetTestState } from '../fixtures/test-state';
+import { config, counters, received, resetTestState } from '../fixtures/test-state';
 import { waitForAllBrokersReady } from '../fixtures/wait-ready';
 import { enableTracing } from '../fixtures/otel-probe';
 import { collectNext } from '../fixtures/collect';
+import { DurableSubscriberModule, TlsHandlersModule } from '../fixtures/external-handlers';
+import {
+  durableSubscriptionSurvivesAbsence,
+  largeMessageRoundTrip,
+  requestReplyAcrossInstances,
+  roundTripOver,
+  selectorFiltersOnApplicationProperties,
+  untrustedCertificateIsRefused,
+} from '../fixtures/external-scenarios';
+import { testPki } from '../fixtures/tls';
 
 const QPID_URL = process.env.AMQP_QPID_URL ?? 'amqp://admin:admin@localhost:5676';
+/** TLS port, SASL PLAIN. */
+const QPID_TLS_URL = process.env.AMQP_QPID_TLS_URL ?? 'amqps://admin:admin@localhost:5686';
+/** TLS port demanding a client certificate, External authentication provider. */
+const QPID_EXTERNAL_URL = process.env.AMQP_QPID_EXTERNAL_URL ?? 'amqps://localhost:5696';
 
 /**
  * Qpid Broker-J runs with the topology declared up front in
- * `integration/qpid/default.json` — it auto-creates nothing, unlike Artemis.
+ * `integration/qpid/default.json` — it auto-creates nothing. Broadcast
+ * destinations (integ.broadcast, integ.replies, integ.filtered,
+ * integ.durable-topic) are fanout exchanges: a receiver attaching to an
+ * exchange gets a queue of its own, which is what fan-out, multi-instance
+ * replies and durable subscriptions need.
  *
- * One scenario is skipped, for a broker behaviour worth knowing about:
- *   - #5 DLQ: Qpid does not increment the AMQP `delivery-count` on
- *     `modified(delivery_failed: true)`, so the library's `maxDelivery` never
- *     trips and `dlq: true` never fires. Measured: a handler that always
- *     throws was re-invoked ~24 000 times in 5 seconds. See the broker
- *     support table in the README.
+ * Every scenario runs. One relies on a broker setting worth knowing about:
+ *   - #5 DLQ: Qpid answers a `rejected` outcome by redelivering the message,
+ *     not by routing it to the queue's alternate binding. What dead-letters
+ *     is the queue's own `maximumDeliveryAttempts`, set to the consumer's
+ *     `maxDelivery`. See the broker support table in the README.
  */
 
 describe('Qpid Broker-J — single broker scenarios', () => {
@@ -61,13 +78,15 @@ describe('Qpid Broker-J — single broker scenarios', () => {
     expect(reply).toEqual({ doubled: 42 });
   });
 
-  // Passes against a plain queue with ONE subscriber. Qpid has no stream
-  // queue, so real fan-out to N instances needs a topic exchange declared
-  // broker-side — this proves the wiring, not the broadcast semantics.
-  it('3. @Subscribe on a plain queue — single subscriber', async () => {
-    const next = firstValueFrom(received.topic);
+  it('3. @Subscribe fan-out — every subscriber gets every message (fanout exchange)', async () => {
+    // Qpid has no stream queue, but integ.broadcast is a fanout exchange: a
+    // receiver attaching to an exchange gets a queue of its own bound to it,
+    // so both subscribers get the message.
+    const a = firstValueFrom(received.topic);
+    const b = firstValueFrom(received.topicB);
     expect(amqp.topic('integ.broadcast').emit({ tick: 1 })).toBe(true);
-    expect(await next).toEqual({ tick: 1 });
+    expect(await a).toEqual({ tick: 1 });
+    expect(await b).toEqual({ tick: 1 });
   });
 
   it('4. retry on throw — handler is invoked again until it succeeds', async () => {
@@ -78,11 +97,31 @@ describe('Qpid Broker-J — single broker scenarios', () => {
     expect(seen.map((s) => s.attempt)).toEqual([1, 2, 3]);
   });
 
-  // The queue carries an `alternateBinding` to integ.dlq-holding (Qpid's
-  // equivalent of a DLX), so the broker side is ready — but the library never
-  // gets to reject the message, because `delivery-count` stays at 0 here.
-  // Skipped rather than silently green. Covered on RabbitMQ.
-  it.skip('5. DLQ on permanent failure — Qpid does not track delivery-count', () => {});
+  it('4b. retry exhausted — maxDelivery stops redelivery at exactly N attempts', async () => {
+    // The handler never succeeds. With maxDelivery 10 and no DLQ, the library
+    // must accept (drop) the message on the 10th attempt — counted from the
+    // broker's delivery-count — well before the broker's own limit (none here: Qpid would redeliver forever).
+    config.retrySucceedsAt = Number.POSITIVE_INFINITY;
+    const attempts = collectNext(received.retry, 10, 20_000);
+    amqp.queue('integ.retry').emit({ flow: 'exhausted' });
+    expect((await attempts).map((s) => s.attempt)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    await new Promise((r) => setTimeout(r, 1_500));
+    expect(counters.retry).toBe(10);
+  });
+
+  it('5. DLQ on permanent failure — message lands on the alternate binding (maximumDeliveryAttempts)', async () => {
+    // integ.dlq-test carries an `alternateBinding` to integ.dlq-holding —
+    // Qpid's equivalent of a DLX — and `maximumDeliveryAttempts: 3`, equal to
+    // the consumer's maxDelivery. Qpid counts delivery-count right, so the
+    // library rejects on the 3rd attempt; but Qpid redelivers a rejected
+    // message (measured) — it is its own attempt limit, reached on that same
+    // 3rd delivery, that routes it to the alternate binding.
+    const seen = collectNext(received.dlqHolding, 1, 30_000);
+    amqp.queue('integ.dlq-test').emit({ doomed: true });
+    const [body] = await seen;
+    expect(body).toEqual({ doomed: true });
+    expect(counters.dlq).toBe(3);
+  });
 
   it('6. body codec — Date round-trip', async () => {
     const sent = { when: new Date('2026-05-28T12:34:56.000Z'), label: 'now' };
@@ -134,5 +173,43 @@ describe('Qpid Broker-J — single broker scenarios', () => {
     // answer as RabbitMQ 4.x, and the opposite of Artemis with auto-create on.
     expect((err as AmqpPublishError).outcome).toBe('unsent');
     expect((err as AmqpPublishError).condition).toBe('amqp:not-found');
+  });
+
+  it('11. send() across two instances — every reply reaches the instance that asked (fanout reply exchange)', async () => {
+    await requestReplyAcrossInstances(amqp, { url: QPID_URL, replyStreamAddress: 'integ.replies' });
+  });
+
+  it('12. durable subscription — what is published while the subscriber is away is delivered when it returns', async () => {
+    await durableSubscriptionSurvivesAbsence({ url: QPID_URL }, DurableSubscriberModule, (body) =>
+      amqp.topic('integ.durable-topic').emitConfirmed(body),
+    );
+  });
+
+  it('13. selector — the subscriber only gets the messages its application properties match', async () => {
+    await selectorFiltersOnApplicationProperties(amqp);
+  });
+
+  it('14. large message — 4 MiB round-trip, intact', async () => {
+    await largeMessageRoundTrip(amqp);
+  });
+
+  it('15. TLS — amqps:// with the test CA, SASL PLAIN', async () => {
+    await roundTripOver({ url: QPID_TLS_URL, tls: { ca: testPki().ca } }, [TlsHandlersModule]);
+  });
+
+  it('16. SASL EXTERNAL — the client certificate is the identity', async () => {
+    const { ca, cert, key } = testPki();
+    await roundTripOver({ url: QPID_EXTERNAL_URL, saslMechanism: 'EXTERNAL', tls: { ca, cert, key } }, [
+      TlsHandlersModule,
+    ]);
+  });
+
+  it('16b. SASL EXTERNAL — a certificate the test CA did not sign gets no connection', async () => {
+    const { ca, rogueCert, rogueKey } = testPki();
+    await untrustedCertificateIsRefused({
+      url: QPID_EXTERNAL_URL,
+      saslMechanism: 'EXTERNAL',
+      tls: { ca, cert: rogueCert, key: rogueKey },
+    });
   });
 });

@@ -33,6 +33,33 @@ export class BroadcastConsumer {
   }
 }
 
+/** Second subscriber on the broadcast address: fan-out is only proven when
+ *  two subscribers both get the message. */
+@Injectable()
+export class BroadcastConsumerB {
+  @Subscribe('integ.broadcast')
+  onBroadcast(body: unknown): void {
+    received.topicB.next(body);
+  }
+}
+
+/** Only red messages: the broker filters, the handler never sees the rest. */
+@Injectable()
+export class FilteredSubscriber {
+  @Subscribe('integ.filtered', { selector: "color = 'red'" })
+  onFiltered(body: unknown): void {
+    received.filtered.next(body);
+  }
+}
+
+@Injectable()
+export class LargeConsumer {
+  @Consume('integ.large')
+  onLarge(body: unknown): void {
+    received.large.next(body);
+  }
+}
+
 @Injectable()
 export class RetryConsumer {
   // maxDelivery generous (10) to give the broker plenty of room — the test
@@ -99,6 +126,9 @@ export class DlqHoldingObserver {
     SimpleConsumer,
     RequestReplyConsumer,
     BroadcastConsumer,
+    BroadcastConsumerB,
+    FilteredSubscriber,
+    LargeConsumer,
     RetryConsumer,
     DlqConsumer,
     CodecConsumer,

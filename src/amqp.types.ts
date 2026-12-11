@@ -45,6 +45,22 @@ export interface ConsumeOptions {
   /** Per-receiver credit window — max in-flight unsettled messages.
    *  Default 100. */
   readonly maxWindow?: number;
+  /**
+   * Consumer-side filter: the broker hands this receiver only the messages
+   * the expression matches. SQL-92 style over the message's application
+   * properties — `region = 'eu' AND amount > 100`, `kind IN ('a', 'b')`,
+   * `tag LIKE 'x%'`, `IS NULL` — the subset JMS selectors and AMQP SQL filter
+   * expressions share. Sent as a filter on the receiver link, in the form the
+   * peer understands (see the broker support matrix in the README).
+   *
+   * If the broker attaches the link without echoing the filter back — it
+   * does not support it there — the library refuses to consume rather than
+   * hand the handler unfiltered traffic: the receiver is closed and the cause
+   * logged as an error. RabbitMQ filters on stream queues only, and echoes a
+   * filter it then ignores elsewhere: there, a selector is accepted on
+   * `@Subscribe` (a stream) and refused on `@Consume`.
+   */
+  readonly selector?: string;
 }
 
 /** Options for `@Subscribe(address, brokerName?, opts?)` — topic / broadcast
@@ -58,6 +74,46 @@ export interface SubscribeOptions {
   /** Per-receiver credit window — max in-flight unsettled messages.
    *  Default 100. */
   readonly maxWindow?: number;
+  /**
+   * Consumer-side filter: the broker hands this receiver only the messages
+   * the expression matches. SQL-92 style over the message's application
+   * properties — `region = 'eu' AND amount > 100`, `kind IN ('a', 'b')`,
+   * `tag LIKE 'x%'`, `IS NULL` — the subset JMS selectors and AMQP SQL filter
+   * expressions share. Sent as a filter on the receiver link, in the form the
+   * peer understands (see the broker support matrix in the README).
+   *
+   * If the broker attaches the link without echoing the filter back — it
+   * does not support it there — the library refuses to consume rather than
+   * hand the handler unfiltered traffic: the receiver is closed and the cause
+   * logged as an error. RabbitMQ filters on stream queues only, and echoes a
+   * filter it then ignores elsewhere: there, a selector is accepted on
+   * `@Subscribe` (a stream) and refused on `@Consume`.
+   */
+  readonly selector?: string;
+  /**
+   * Make the subscription **durable**, under this name: the broker keeps it —
+   * and keeps queueing for it — while the subscriber is away, and hands the
+   * backlog over when it comes back. Without it, a subscription lives as long
+   * as its link, and what is published meanwhile is lost for it.
+   *
+   * The subscription is shared: every instance of the service attaches to the
+   * same one and the broker load-balances it, so each message is processed
+   * once per service rather than once per instance. On the wire it is the
+   * AMQP JMS mapping of a shared durable subscription: link name = this name,
+   * source `durable`, `expiry-policy: never`, capabilities `topic` + `shared`.
+   *
+   * The broker identifies it by the connection's container id (the broker
+   * `name` — `'default'` in the single-broker form) and this name: make the
+   * name unique per service, e.g. `'billing.orders'`. Shutting down detaches
+   * the link and keeps the subscription; removing it is a broker-side
+   * operation (delete its queue).
+   *
+   * Needs a broker that implements it on a broadcast address — Artemis
+   * (multicast address), Qpid Broker-J (exchange). RabbitMQ streams do not
+   * track a subscriber's position over AMQP 1.0: there, give each subscriber
+   * its own queue bound to an exchange and consume it with `@Consume`.
+   */
+  readonly durable?: string;
 }
 
 /** Resolved options after defaults are applied by `@Consume` / `@Subscribe`.
@@ -70,6 +126,11 @@ export interface ResolvedConsumerOptions {
   readonly dlq: boolean;
   readonly maxWindow: number;
   readonly streamOffset?: StreamOffset;
+  /** Consumer-side filter expression, see {@link ConsumeOptions.selector}. */
+  readonly selector?: string;
+  /** Durable subscription name, see {@link SubscribeOptions.durable}.
+   *  `@Subscribe` only. */
+  readonly durable?: string;
 }
 
 /** What `@Consume` / `@Subscribe` records on the method via

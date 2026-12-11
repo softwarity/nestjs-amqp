@@ -1,5 +1,5 @@
 import type { Message } from 'rhea';
-import { AMQP_PROPERTIES_KEYS, normalizeIncoming, toRheaOutgoing } from '../src/rhea-adapter';
+import { AMQP_HEADER_KEYS, AMQP_PROPERTIES_KEYS, normalizeIncoming, toRheaOutgoing } from '../src/rhea-adapter';
 
 // These tests would have caught the regression that broke every `send()`
 // round-trip on real brokers: rhea decodes the AMQP 1.0 `properties`
@@ -55,6 +55,38 @@ describe('normalizeIncoming', () => {
   it('produces an empty properties object when no standard fields are present', () => {
     const rheaShape = { body: 'hi' } as unknown as Message;
     expect(normalizeIncoming(rheaShape).properties).toEqual({});
+  });
+});
+
+describe('normalizeIncoming — the header section', () => {
+  // Same trap as `properties`, and the one that disabled retry and DLQ on
+  // every broker: rhea decodes the header composite flat, so the broker's
+  // redelivery counter arrives as `msg.delivery_count`. Observed on Artemis
+  // 2.57: 1, 2, 3 on successive redeliveries, while `msg.header` stayed
+  // undefined — and `maxDelivery` never tripped.
+  it('reconstructs `header` from the top-level fields rhea posts', () => {
+    const rheaShape = { body: 'x', delivery_count: 2, durable: true, priority: 4, first_acquirer: false } as unknown as Message;
+    expect(normalizeIncoming(rheaShape).header).toEqual({
+      delivery_count: 2,
+      durable: true,
+      priority: 4,
+      first_acquirer: false,
+    });
+  });
+
+  it('gives an empty header on a first delivery with no header section', () => {
+    expect(normalizeIncoming({ body: 'x' } as unknown as Message).header).toEqual({});
+  });
+
+  it('keeps a hand-built nested header authoritative', () => {
+    const handBuilt = { body: 'x', delivery_count: 1, header: { delivery_count: 5 } } as unknown as Message;
+    expect(normalizeIncoming(handBuilt).header).toEqual({ delivery_count: 5 });
+  });
+});
+
+describe('AMQP_HEADER_KEYS', () => {
+  it('matches the AMQP 1.0 header composite rhea decodes', () => {
+    expect(AMQP_HEADER_KEYS).toEqual(['durable', 'priority', 'ttl', 'first_acquirer', 'delivery_count']);
   });
 });
 

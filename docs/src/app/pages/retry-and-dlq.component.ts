@@ -190,7 +190,7 @@ onPayment(
       <thead><tr><th>Broker</th><th>Built-in redelivery delay?</th><th>How to configure</th></tr></thead>
       <tbody>
         <tr>
-          <td>ActiveMQ Artemis</td>
+          <td>Apache Artemis</td>
           <td>✅ Native</td>
           <td><code>&lt;redelivery-delay&gt;</code> + <code>&lt;redelivery-delay-multiplier&gt;</code> on the address-setting</td>
         </tr>

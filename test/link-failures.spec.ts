@@ -190,4 +190,35 @@ describe('Links the broker refuses for good', () => {
       expect(broker.publish('orders.create', { body: '{}' })).toBe(true);
     });
   });
+
+  // -------------------------------------------------------------------------
+  // Shutdown while the broker is unreachable
+  // -------------------------------------------------------------------------
+
+  describe('shutdown', () => {
+    it('closes a connection that is between two reconnect attempts — rhea would otherwise retry forever', () => {
+      const { broker, conn } = startBroker();
+      conn.fire('connection_open');
+      conn.opened = false; // dropped; rhea has a reconnect scheduled
+      conn.fire('disconnected');
+
+      broker.stop();
+
+      // Reconnection off, then a local close: without both, rhea kept
+      // scheduling attempts and the process never exited while the broker
+      // stayed out of reach.
+      expect(conn.reconnect).toBe(false);
+      expect(conn.closedLocally).toBe(true);
+    });
+
+    it('closes a connection that never opened (refused certificate, broker down at boot)', () => {
+      const { broker, conn } = startBroker();
+      conn.opened = false;
+
+      broker.stop();
+
+      expect(conn.reconnect).toBe(false);
+      expect(conn.closedLocally).toBe(true);
+    });
+  });
 });

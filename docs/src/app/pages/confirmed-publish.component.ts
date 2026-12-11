@@ -175,11 +175,12 @@ export class TriggerPublisher &#123;
             immediately</td>
         </tr>
         <tr>
-          <td>ActiveMQ Artemis</td>
+          <td>Apache Artemis</td>
           <td>integration suite</td>
-          <td>with the default <code>auto-create-queues = true</code> the address is
-            <strong>created</strong>, so the publish is <code>accepted</code>. Turn auto-creation off
-            to have a typo caught (<code>released</code>, or a failed attach)</td>
+          <td>with the image default <code>auto-create-queues = true</code> the address is
+            <strong>created</strong>, so the publish is <code>accepted</code>. With auto-creation off —
+            as in the integration suite — the link attach fails &rarr; <code>unsent</code> with
+            <code>amqp:not-found</code>, like RabbitMQ</td>
         </tr>
         <tr>
           <td>Qpid Broker-J</td>

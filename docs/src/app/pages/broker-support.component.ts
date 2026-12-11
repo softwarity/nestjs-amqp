@@ -22,16 +22,16 @@ import { RouterLink } from '@angular/router';
         <tr>
           <th></th>
           <th>RabbitMQ 4.x</th>
-          <th>ActiveMQ Artemis</th>
+          <th>Apache Artemis</th>
           <th>Qpid Broker-J</th>
         </tr>
       </thead>
       <tbody>
         <tr>
           <td><strong>Integration suite</strong></td>
-          <td>9 / 9 scenarios</td>
-          <td>7 / 9</td>
-          <td>8 / 9</td>
+          <td>18 / 18 scenarios</td>
+          <td>18 / 18</td>
+          <td>18 / 18</td>
         </tr>
         <tr>
           <td><code>emit()</code> + <code>&#64;Consume</code></td>
@@ -48,31 +48,61 @@ import { RouterLink } from '@angular/router';
         <tr>
           <td><a routerLink="/request-reply"><code>send()</code> request / reply</a></td>
           <td>✅ stream reply queue</td>
-          <td>⚠️ single instance</td>
-          <td>⚠️ single instance</td>
+          <td>✅ multicast reply address</td>
+          <td>✅ fanout reply exchange</td>
         </tr>
         <tr>
-          <td><code>&#64;Subscribe</code> fan-out</td>
+          <td><a routerLink="/consumers"><code>&#64;Subscribe</code> fan-out</a></td>
           <td>✅ stream queue, offset <code>next</code></td>
-          <td>⚠️ needs a multicast address</td>
-          <td>⚠️ single subscriber only</td>
+          <td>✅ multicast address</td>
+          <td>✅ fanout exchange</td>
+        </tr>
+        <tr>
+          <td><a routerLink="/consumers">Durable subscription</a></td>
+          <td>⚠️ a queue per subscriber + <code>&#64;Consume</code></td>
+          <td>✅ multicast address</td>
+          <td>✅ fanout exchange</td>
+        </tr>
+        <tr>
+          <td><a routerLink="/consumers">Selector</a></td>
+          <td>⚠️ <code>&#64;Subscribe</code> only (stream, SQL filter)</td>
+          <td>✅ JMS selector</td>
+          <td>✅ JMS selector</td>
+        </tr>
+        <tr>
+          <td>Large message (4 MiB)</td>
+          <td>✅</td>
+          <td>✅</td>
+          <td>✅</td>
+        </tr>
+        <tr>
+          <td><a routerLink="/configuration">TLS (<code>amqps://</code>)</a></td>
+          <td>✅</td>
+          <td>✅</td>
+          <td>✅</td>
+        </tr>
+        <tr>
+          <td><a routerLink="/configuration">SASL EXTERNAL</a></td>
+          <td>✅</td>
+          <td>✅</td>
+          <td>✅</td>
         </tr>
         <tr>
           <td><a routerLink="/retry-and-dlq">Retry (<code>maxDelivery</code>)</a></td>
-          <td>✅ classic · ⚠️ quorum</td>
           <td>✅</td>
-          <td>❌ no <code>delivery-count</code></td>
+          <td>✅</td>
+          <td>✅</td>
         </tr>
         <tr>
           <td><a routerLink="/retry-and-dlq">DLQ (<code>dlq: true</code>)</a></td>
           <td>✅ via DLX</td>
-          <td>⚠️ needs <code>dead-letter-address</code></td>
-          <td>❌ no <code>delivery-count</code></td>
+          <td>✅ via <code>dead-letter-address</code></td>
+          <td>⚠️ needs <code>maximumDeliveryAttempts</code></td>
         </tr>
         <tr>
           <td>Missing destination</td>
           <td>link attach fails &rarr; <code>unsent</code></td>
-          <td>auto-created &rarr; <code>accepted</code></td>
+          <td>link attach fails &rarr; <code>unsent</code> (auto-creation off)</td>
           <td>link attach fails &rarr; <code>unsent</code></td>
         </tr>
         <tr>
@@ -90,56 +120,69 @@ import { RouterLink } from '@angular/router';
       </tbody>
     </table>
 
+    <p>
+      Scenario count per broker: the 10 core ones, retry exhausted at exactly <code>maxDelivery</code>,
+      and the external-subscriber set — <code>send()</code> across two instances, durable subscription,
+      selector, large message, TLS, SASL EXTERNAL and an untrusted certificate refused.
+    </p>
+
     <h3>Reading the caveats</h3>
 
-    <h4>&#64;Subscribe and send() on Artemis / Qpid — one instance</h4>
+    <h4>Broadcast destinations — &#64;Subscribe and send() across instances</h4>
 
     <p>
       Both rest on the same assumption: a <strong>broadcast</strong> destination, where every
-      instance sees every message and keeps its own. RabbitMQ stream queues do exactly that — the
-      reply stream is filtered by a per-process correlation prefix, and <code>&#64;Subscribe</code>
-      attaches at offset <code>next</code>.
+      instance sees every message and keeps its own. A RabbitMQ stream queue does exactly that, and so
+      do an Artemis <strong>multicast</strong> address and a Qpid <strong>fanout exchange</strong>
+      (a receiver attaching to an exchange gets a queue of its own). Declare the reply address that
+      way too. On a plain queue, messages are competing-consumed instead: a second instance can
+      swallow a reply meant for the first — which then times out — and only one subscriber gets
+      each broadcast.
+    </p>
+
+    <h4>Durable subscriptions and selectors on RabbitMQ</h4>
+
+    <p>
+      A stream does not track a subscriber's position over AMQP 1.0, so <code>durable</code> cannot
+      hold what was published while the subscriber was away — the library warns at attach. The
+      RabbitMQ way is a queue per subscriber bound to an exchange, consumed with
+      <code>&#64;Consume</code>, and that is what the RabbitMQ scenario verifies.
     </p>
 
     <p>
-      On a plain queue, messages are competing-consumed instead. A second instance can swallow a
-      reply meant for the first — which then times out — and only one subscriber gets each broadcast.
-      One instance per service: fine, and that's what the suite verifies. Several instances: use
-      RabbitMQ, declare a multicast address on Artemis / a topic exchange on Qpid, or stay with
-      <code>emit()</code> and <a routerLink="/confirmed-publish"><code>emitConfirmed()</code></a>,
-      which have no such constraint anywhere.
+      RabbitMQ filters on stream queues only, with its AMQP SQL filter. On a quorum queue it echoes the
+      filter back and then ignores it — measured on 4.4 — so the library refuses a selector on
+      <code>&#64;Consume</code> there rather than hand the handler every message. Artemis and Qpid apply
+      JMS selectors on any receiver.
     </p>
 
     <div class="callout warn">
-      <strong>Retry and DLQ don't work on Qpid Broker-J.</strong> The library counts attempts with
-      the AMQP <code>delivery-count</code> header, which Qpid does not increment on
-      <code>modified(delivery_failed: true)</code>. <code>maxDelivery</code> therefore never trips
-      and <code>dlq: true</code> never fires: a handler that always throws is re-invoked in a hot
-      loop — measured at roughly <strong>24 000 invocations in 5 seconds</strong>. On that broker,
-      settle explicitly with <code>&#64;AmqpSettler</code> instead of relying on the automatic
-      policy. RabbitMQ quorum queues share a milder version of the same unevenness; classic queues
-      are reliable.
+      <strong>DLQ on Qpid Broker-J needs the queue's own limit.</strong> Qpid answers a
+      <code>rejected</code> outcome by redelivering the message, not by routing it to the alternate
+      binding. Set the queue's <code>maximumDeliveryAttempts</code> to the consumer's
+      <code>maxDelivery</code>: the library rejects on the last attempt, and Qpid's limit, reached on
+      that same delivery, dead-letters it.
     </div>
 
-    <h4>A missing destination isn't reported the same way</h4>
+    <h4>A missing destination is a policy choice on Artemis</h4>
 
     <p>
-      Pure broker policy. Artemis ships with <code>auto-create-queues = true</code>, so publishing to
-      an address that doesn't exist <em>creates</em> it and the publish is accepted — a typo goes
-      unnoticed. RabbitMQ and Qpid declare nothing on their own: the link attach fails with
-      <code>amqp:not-found</code> and <code>emitConfirmed()</code> reports
-      <code>outcome: 'unsent'</code> straight away. Turn auto-creation off on Artemis if you want
-      that safety net.
+      The Artemis image's default configuration has <code>auto-create-queues = true</code>: publishing
+      to an address that doesn't exist <em>creates</em> it and the publish is accepted — a typo goes
+      unnoticed. With auto-creation off — as in the integration suite — the attach fails with
+      <code>amqp:not-found</code> and <code>emitConfirmed()</code> reports <code>outcome: 'unsent'</code>
+      straight away, as on RabbitMQ and Qpid, which declare nothing on their own.
     </p>
 
-    <h4>Stream offsets are RabbitMQ-only, on purpose</h4>
+    <h4>Vendor filters go where they belong</h4>
 
     <p>
       The <code>rabbitmq:stream-offset-spec</code> source filter is sent to RabbitMQ peers only. It
-      is a vendor extension, and Qpid Broker-J doesn't merely ignore it — it validates the filter set
-      and closes the <strong>connection</strong>. Brand detection (from the peer's Open frame) keeps
-      the filter where it belongs; Artemis and Qpid have no stream queues, so there is no offset to
-      position anyway.
+      is a vendor extension, and Qpid Broker-J doesn't merely ignore an unknown filter — it validates
+      the filter set and closes the <strong>connection</strong>. The selector goes out as
+      <code>amqp:sql-filter</code> to RabbitMQ and as the JMS selector
+      (<code>apache.org:selector-filter:string</code>) to everyone else. Brand detection, from the
+      peer's Open frame, picks the form.
     </p>
 
     <h3>Other AMQP 1.0 peers</h3>
@@ -149,16 +192,18 @@ import { RouterLink } from '@angular/router';
       recognise: bare addresses, no vendor filter, and a plain-text
       <a routerLink="/broker-topology">topology manifest</a>. Publishing, consuming and delivery
       verdicts are core protocol and should work; retry and DLQ depend on the peer tracking
-      <code>delivery-count</code>, as the table above shows. Nothing beyond the three brokers here is
+      <code>delivery-count</code>, and a selector on the peer implementing the JMS selector filter. Nothing beyond the three brokers here is
       covered by the suite, so treat it as untested rather than unsupported.
     </p>
 
     <h3>Running the suite yourself</h3>
 
     <p>
-      Each broker has its configuration checked in under <code>integration/</code> — a declared
-      topology for RabbitMQ and Qpid, the image defaults for Artemis — and they double as working
-      examples. Docker is the only prerequisite:
+      Each broker has its configuration checked in under <code>integration/</code> —
+      <code>definitions.json</code> for RabbitMQ, <code>broker.properties</code> for Artemis,
+      <code>config.json</code> + <code>default.json</code> for Qpid — and they double as working
+      examples. Docker and <code>openssl</code> (for the generated test PKI) are the only
+      prerequisites:
     </p>
 
     <pre><code>npm run test:integration                                   # all brokers

@@ -9,7 +9,7 @@
 [![Qpid](https://github.com/softwarity/nestjs-amqp/actions/workflows/integration-qpid.yml/badge.svg)](https://github.com/softwarity/nestjs-amqp/actions/workflows/integration-qpid.yml)
 [![OpenTelemetry: natively instrumented](https://img.shields.io/badge/OpenTelemetry-natively%20instrumented-f5a800?logo=opentelemetry&logoColor=white)](https://opentelemetry.io/docs/concepts/instrumentation/libraries/)
 
-**AMQP 1.0 integration for NestJS, powered by [rhea](https://github.com/amqp/rhea).** A thin, RxJS-friendly wrapper that exposes decorator-based publishers and consumers — designed for RabbitMQ 4.x (native AMQP 1.0), Apache ActiveMQ Artemis, and Apache Qpid — all three verified on every push ([support matrix](#broker-support)).
+**AMQP 1.0 integration for NestJS, powered by [rhea](https://github.com/amqp/rhea).** A thin, RxJS-friendly wrapper that exposes decorator-based publishers and consumers — designed for RabbitMQ 4.x (native AMQP 1.0), Apache Artemis, and Apache Qpid Broker-J — all three verified on every push ([support matrix](#broker-support)).
 
 📚 **Full documentation:** [softwarity.github.io/nestjs-amqp](https://softwarity.github.io/nestjs-amqp/)
 
@@ -21,7 +21,7 @@
 >
 > Since 1.2.1 the library at least *names* the problem: a link the broker refuses for good (`amqp:not-found`, a permission denied) is reported once as an `ERROR` and not retried — `send()` then fails immediately, and a publish to a refused address returns `false` instead of pretending. It still cannot create anything for you.
 >
-> Declare everything broker-side via a definitions file or an IaC script. Full examples for **RabbitMQ 4.x** (`definitions.json` + docker-compose), **ActiveMQ Artemis** (`broker.xml`), and **Apache Qpid** live on the [doc site](https://softwarity.github.io/nestjs-amqp/#/broker-topology).
+> Declare everything broker-side via a definitions file or an IaC script. Full examples for **RabbitMQ 4.x** (`definitions.json` + docker-compose), **Apache Artemis** (`broker.properties` / `broker.xml`), and **Apache Qpid** live on the [doc site](https://softwarity.github.io/nestjs-amqp/#/broker-topology).
 
 ---
 
@@ -34,7 +34,8 @@
 - 🎯 **Decorator-based** publishers (`@AmqpQueue`, `@AmqpTopic`) and consumers (`@Consume`, `@Subscribe`)
 - 🌐 **Multi-broker** — speak to several brokers from one service; one connection / reply stream / DLQ per broker
 - 🔄 **Request/Reply** via per-process correlation prefix on a shared reply stream (opt-in)
-- 📡 **Broadcast/PubSub** via RabbitMQ streams (`@Subscribe`)
+- 📡 **Broadcast/PubSub** (`@Subscribe`) — RabbitMQ streams, Artemis multicast addresses, Qpid fanout exchanges; with [durable subscriptions and selectors](#external-subscribers--durable-subscriptions-selectors-tls)
+- 🔒 **TLS (`amqps://`) and SASL EXTERNAL** — client-certificate authentication, private CAs
 - ✔️ **Confirmed publish** (`emitConfirmed`) — wait for the broker's delivery verdict instead of an optimistic boolean
 - 🔭 **[OpenTelemetry built in](#observability--opentelemetry)** — traces **and** metrics, with no configuration and no dependency on the SDK. Nothing to enable: register an SDK in your app and the spans and instruments appear
 - 🔁 **Built-in retry policy** (`maxDelivery`, `dlq`) on work-queue consumers (opt-in)
@@ -188,10 +189,11 @@ The bootstrap above intentionally skips three optional features. Add them à la 
 
 | Feature | What you gain | What you have to do |
 |---|---|---|
-| [Request / reply (`send()`)](#request--reply--opt-in) | Wait for a reply Observable — RPC-style. | Declare a stream queue broker-side, add `replyStreamAddress` to the broker config. |
+| [Request / reply (`send()`)](#request--reply--opt-in) | Wait for a reply Observable — RPC-style. | Declare a broadcast reply destination broker-side (stream, multicast address, fanout exchange), add `replyStreamAddress` to the broker config. |
 | [Confirmed publish (`emitConfirmed()`)](#confirmed-publish--emitconfirmed) | Know whether the broker actually took the message. | Nothing — subscribe to the returned Observable instead of reading `emit()`'s boolean. |
 | [Retry & DLQ](#retry--dlq--opt-in) | Auto-retry on handler error, then route the failed message to a DLQ. | Declare a DLX + DLQ broker-side, set `{ maxDelivery, dlq: true }` on the decorator. |
 | [Multiple brokers](#multi-broker) | Speak to several brokers from one service. | Pass an array to `forRoot`, pass `brokerName` on each decorator. |
+| [Durable subscriptions, selectors, TLS](#external-subscribers--durable-subscriptions-selectors-tls) | Survive an absence, filter on the broker, authenticate with a certificate. | `durable` / `selector` on the decorator, `tls` / `saslMechanism` on the broker. |
 
 ---
 
@@ -199,7 +201,9 @@ The bootstrap above intentionally skips three optional features. Add them à la 
 
 `AmqpQueue.send()` returns an `Observable` that resolves with the peer's reply. It needs three things:
 
-### 1. Declare a stream queue broker-side
+### 1. Declare a broadcast reply destination broker-side
+
+Every instance of the service must see every reply — it keeps its own by correlation prefix. On RabbitMQ that is a stream queue:
 
 ```json
 {
@@ -212,6 +216,8 @@ The bootstrap above intentionally skips three optional features. Add them à la 
   }]
 }
 ```
+
+On Artemis, a **multicast** address (`addressConfigurations."my-service.replies".routingTypes=MULTICAST` in `broker.properties`); on Qpid Broker-J, a **fanout exchange**. A plain queue works with a single instance only: with several, they compete for replies and each swallows some of the others', which then time out.
 
 ### 2. Set `replyStreamAddress` on the broker options
 
@@ -295,9 +301,9 @@ The Observable is cold, like `send()`: nothing is published until something subs
 
 Three more failures never reach the broker at all and are reported the same way, so a caller can never mistake them for a success: `'unsent'` (broker disabled, connection not open, or the link failed), `'disconnected'` (the connection dropped before the verdict) and `'timeout'`.
 
-**Portability.** Delivery outcomes are core AMQP 1.0, not a RabbitMQ extension: `emitConfirmed()` carries no broker-specific handling, and is verified against both RabbitMQ 4.x and Artemis in the integration suite. What a broker *reports*, though, follows its own routing policy.
+**Portability.** Delivery outcomes are core AMQP 1.0, not a RabbitMQ extension: `emitConfirmed()` carries no broker-specific handling, and is verified against RabbitMQ 4.x, Artemis and Qpid Broker-J in the integration suite. What a broker *reports*, though, follows its own routing policy.
 
-Which one you get for a **missing destination** depends on how the address resolves. On RabbitMQ 4.x a queue that doesn't exist fails the link attach, so it surfaces right away as `'unsent'` with `condition: 'amqp:not-found'` — verified against RabbitMQ 4.x in the integration suite. `'released'` is what you get when the address does resolve but nothing downstream takes the message, typically an exchange with no matching binding. Artemis in its default configuration (`auto-create-queues = true`) **creates** the missing address instead, so the publish comes back `accepted` — verified too. Turn auto-creation off if you want a typo in an address to be caught. In every case, a confirmation means *the broker took the message*, never *a consumer is listening*.
+Which one you get for a **missing destination** depends on how the address resolves. On RabbitMQ 4.x and Qpid Broker-J a queue that doesn't exist fails the link attach, so it surfaces right away as `'unsent'` with `condition: 'amqp:not-found'` — verified in the integration suite. `'released'` is what you get when the address does resolve but nothing downstream takes the message, typically an exchange with no matching binding. Artemis in its image's default configuration (`auto-create-queues = true`) **creates** the missing address instead, so the publish comes back `accepted`; with auto-creation off — as in the integration suite — it fails the attach like the other two (verified). Turn auto-creation off if you want a typo in an address to be caught. In every case, a confirmation means *the broker took the message*, never *a consumer is listening*.
 
 ```ts
 if (err instanceof AmqpPublishError && err.outcome === 'released') {
@@ -506,6 +512,74 @@ type RetryPolicy =
 
 ---
 
+# External subscribers — durable subscriptions, selectors, TLS
+
+What a service needs when it subscribes to a broker it does not own. Each item below runs in the integration suite against every broker that can do it — see the [support matrix](#broker-support).
+
+### Durable subscription — `@Subscribe(address, { durable })`
+
+```ts
+@Subscribe('orders.events', { durable: 'billing.orders' })
+onOrderEvent(event: OrderEvent): void { … }
+```
+
+The broker keeps the subscription — and keeps queueing for it — while the subscriber is away, and hands the backlog over when it comes back. Without `durable`, a subscription lives as long as its link.
+
+- **Shared** between the instances of a service: each message is processed once per service, not once per instance. On the wire, the AMQP JMS mapping's shared durable subscription: link name = the subscription name, source `durable`, `expiry-policy: never`, capabilities `topic` + `shared`.
+- **Identity** = the connection's container id (the broker `name`, `'default'` in the single-broker form) + the subscription name. Make the name unique per service.
+- **Shutdown detaches**, it does not close: the subscription survives a restart. Removing it is a broker-side operation (delete its queue).
+- **Brokers**: Artemis (multicast address) and Qpid Broker-J (fanout exchange). RabbitMQ streams do not track a subscriber's position over AMQP 1.0, so `durable` cannot hold anything there (the library warns at attach): give the subscriber a queue of its own, bound to an exchange, and consume it with `@Consume`.
+
+### Selector — `@Subscribe(address, { selector })` / `@Consume(address, { selector })`
+
+```ts
+@Subscribe('orders.events', { selector: "region = 'eu' AND amount > 100" })
+onEuOrder(event: OrderEvent): void { … }
+```
+
+The broker hands the receiver only the messages whose **application properties** match. Write the expression in the subset JMS selectors and AMQP SQL filter expressions share — comparisons, `AND` / `OR` / `NOT`, `IN`, `LIKE`, `IS NULL`. The library sends it in the form the peer understands: `apache.org:selector-filter:string` (JMS selector) to Artemis and Qpid, `amqp:sql-filter` to RabbitMQ.
+
+A filter the broker does not apply would hand the handler **everything**, so the library checks: a broker that attaches the link without echoing the filter back gets the consumer stopped, with an error log. RabbitMQ filters on **stream queues only** — and echoes the filter on a quorum queue while ignoring it — so there, a selector is accepted on `@Subscribe` and refused on `@Consume`.
+
+### TLS — `tls`
+
+```ts
+AmqpModule.forRoot({
+  url: 'amqps://broker.example.com',          // amqps:// → TLS, port 5671 by default
+  username: 'svc', password: process.env.AMQP_PASSWORD,
+  tls: { ca: readFileSync('/etc/amqp/ca.crt') },
+});
+```
+
+| Option | |
+|---|---|
+| `tls.ca` | CA certificate(s) the broker's certificate must chain to. Omitted: Node's root CAs. |
+| `tls.cert` / `tls.key` / `tls.passphrase` | Client certificate (PEM), presented when the broker asks for one. |
+| `tls.servername` | Name checked against the broker certificate, when it differs from the URL host. |
+| `tls.rejectUnauthorized` | Default `true`. `false` accepts any certificate — local experiments only. |
+
+Handed as-is to Node's `tls.connect()`. Setting `tls` on an `amqp://` URL throws at boot: it would be ignored.
+
+### Client-certificate authentication — `saslMechanism: 'EXTERNAL'`
+
+```ts
+AmqpModule.forRoot({
+  url: 'amqps://broker.example.com',
+  saslMechanism: 'EXTERNAL',
+  tls: { ca, cert: readFileSync('svc.crt'), key: readFileSync('svc.key') },
+});
+```
+
+The certificate is the credential; the broker maps its subject to a user. Requires `amqps://`, `tls.cert` + `tls.key`, and **no** username / password (option or URL) — each refused at boot otherwise, so the identity can only ever be the certificate's. Default mechanism: `'PLAIN'` when a username is given, none otherwise.
+
+### Large messages
+
+Nothing to configure: a multi-megabyte body is split into frames on the way out and reassembled on the way in (a 4 MiB round-trip runs on every broker in the suite). The broker's own limits apply — RabbitMQ's `max_message_size` (16 MiB by default), Artemis stores anything above `amqpMinLargeMessageSize` (100 KiB) as a large message on disk.
+
+📚 Full details: [doc site → Broker topology](https://softwarity.github.io/nestjs-amqp/#/broker-topology) · [Consumers](https://softwarity.github.io/nestjs-amqp/#/consumers) · [Configuration](https://softwarity.github.io/nestjs-amqp/#/configuration)
+
+---
+
 # Multi-broker
 
 Pass an array to `forRoot` and pass the broker name on each decorator. Each broker is independent — its own connection, reply stream, DLQ, body codec, enabled flag.
@@ -560,8 +634,10 @@ Forgetting the broker name in a multi-broker setup throws clearly at boot.
 @AmqpQueue(address, brokerName?)        // Property → AmqpQueue<T> (emit + emitConfirmed + send)
 @AmqpTopic(address, brokerName?)        // Property → AmqpTopic<T> (emit + emitConfirmed)
 
-@Consume(address, brokerName?, options?)        // Method, work-queue consumer
-@Subscribe(address, brokerName?, options?)   // Method, stream/topic consumer
+@Consume(address, brokerName?, options?)     // Method, work-queue consumer
+                                             //   { maxDelivery, dlq, retryPolicy, maxWindow, selector }
+@Subscribe(address, brokerName?, options?)   // Method, broadcast subscriber
+                                             //   { maxWindow, selector, durable }
 ```
 
 `brokerName` is optional when a single broker is configured. With several brokers, omitting it throws at boot.
@@ -651,28 +727,36 @@ Default `JsonBodyCodec`:
 
 Every broker below runs in the integration suite on each push — the matrix says what is **verified**, not what ought to work. ✅ verified · ⚠️ works with a caveat · ❌ not usable.
 
-| | RabbitMQ 4.x | ActiveMQ Artemis | Qpid Broker-J |
+| | RabbitMQ 4.x | Apache Artemis | Qpid Broker-J |
 |---|---|---|---|
-| **Integration suite** | 9 / 9 scenarios | 7 / 9 | 8 / 9 |
+| **Integration suite** | 18 / 18 scenarios | 18 / 18 | 18 / 18 |
 | `emit()` + `@Consume` | ✅ | ✅ | ✅ |
 | [`emitConfirmed()`](#confirmed-publish--emitconfirmed) | ✅ | ✅ | ✅ |
-| [`send()` request / reply](#request--reply--opt-in) | ✅ stream reply queue | ⚠️ single instance | ⚠️ single instance |
-| `@Subscribe` fan-out | ✅ stream queue, offset `next` | ⚠️ needs a multicast address | ⚠️ single subscriber only |
-| [Retry (`maxDelivery`)](#retry--dlq--opt-in) | ✅ classic · ⚠️ quorum | ✅ | ❌ no `delivery-count` |
-| [DLQ (`dlq: true`)](#retry--dlq--opt-in) | ✅ via DLX | ⚠️ needs `dead-letter-address` | ❌ no `delivery-count` |
-| Missing destination | link attach fails → `unsent` | auto-created → `accepted` | link attach fails → `unsent` |
+| [`send()` request / reply](#request--reply--opt-in) | ✅ stream reply queue | ✅ multicast reply address | ✅ fanout reply exchange |
+| `@Subscribe` fan-out | ✅ stream queue, offset `next` | ✅ multicast address | ✅ fanout exchange |
+| [Durable subscription](#durable-subscription--subscribeaddress--durable-) | ⚠️ a queue per subscriber + `@Consume` | ✅ multicast address | ✅ fanout exchange |
+| [Selector](#selector--subscribeaddress--selector---consumeaddress--selector-) | ⚠️ `@Subscribe` only (stream, SQL filter) | ✅ JMS selector | ✅ JMS selector |
+| [Large message (4 MiB)](#large-messages) | ✅ | ✅ | ✅ |
+| [TLS (`amqps://`)](#tls--tls) | ✅ | ✅ | ✅ |
+| [SASL EXTERNAL](#client-certificate-authentication--saslmechanism-external) | ✅ | ✅ | ✅ |
+| [Retry (`maxDelivery`)](#retry--dlq--opt-in) | ✅ | ✅ | ✅ |
+| [DLQ (`dlq: true`)](#retry--dlq--opt-in) | ✅ via DLX | ✅ via `dead-letter-address` | ⚠️ needs `maximumDeliveryAttempts` |
+| Missing destination | link attach fails → `unsent` | link attach fails → `unsent` (auto-creation off) | link attach fails → `unsent` |
 | Address scheme | `/queues/<name>` added automatically | bare names | bare names |
-| [Topology manifest](#broker-topology) | JSON | XML | JSON |
+| [Topology manifest](https://softwarity.github.io/nestjs-amqp/#/broker-topology) | JSON | XML | JSON |
+
+Scenario count per broker: the 10 core ones, retry exhausted at exactly `maxDelivery` (4b), and the external-subscriber set — `send()` across two instances, durable subscription, selector, large message, TLS, SASL EXTERNAL and an untrusted certificate refused.
 
 ### Reading the caveats
 
-- **`send()` on Artemis / Qpid — single instance.** The reply design assumes a *broadcast* reply stream: every instance sees every reply and keeps its own by correlation prefix. RabbitMQ stream queues do exactly that. On a plain queue, replies are competing-consumed, so a second instance can swallow a reply meant for the first — which then times out. One instance per service: fine. Several: use RabbitMQ, or keep to `emit()` / `emitConfirmed()`.
-- **`@Subscribe` fan-out.** Same root cause. On Artemis, declare a multicast address broker-side; on Qpid, a topic exchange with one queue per subscriber. Against a plain queue the wiring works, but only one subscriber gets each message.
-- **Retry & DLQ on Qpid.** The library counts attempts with the AMQP `delivery-count` header, which Qpid Broker-J does not increment on `modified(delivery_failed: true)`. `maxDelivery` therefore never trips and `dlq: true` never fires: a handler that always throws is re-invoked in a hot loop (measured at ~24 000 times in 5 seconds). Don't rely on retry or DLQ there — accept or reject explicitly with `@AmqpSettler`.
-- **Retry on RabbitMQ quorum queues.** Same header, unevenly incremented depending on the failure path. Classic queues are reliable.
-- **Missing destination.** Only a policy difference: Artemis ships with `auto-create-queues = true`, so a typo in an address silently creates a queue instead of reporting a failure. Turn it off if you want `emitConfirmed()` to catch that.
+- **Broadcast destinations.** `send()` and `@Subscribe` assume a destination where every instance sees every message and keeps its own: a RabbitMQ stream, an Artemis **multicast** address, a Qpid **fanout exchange** (a receiver attaching to an exchange gets a queue of its own). Declare the reply address that way too. On a plain queue, messages are competing-consumed: a second instance can swallow a reply meant for the first — which then times out — and only one subscriber gets each broadcast.
+- **Durable subscriptions on RabbitMQ.** A stream does not track a subscriber's position over AMQP 1.0, so `durable` cannot hold what was published while the subscriber was away (the library warns at attach). The RabbitMQ way is a queue per subscriber bound to an exchange, consumed with `@Consume` — that is what the RabbitMQ scenario verifies.
+- **Selectors on RabbitMQ.** RabbitMQ filters on stream queues only, with its AMQP SQL filter. On a quorum queue it echoes the filter back and then ignores it, so the library refuses a selector on `@Consume` there rather than hand the handler every message. Artemis and Qpid apply JMS selectors on any receiver.
+- **DLQ on Qpid.** Qpid answers a `rejected` outcome by redelivering the message, not by routing it to the alternate binding. Set the queue's `maximumDeliveryAttempts` to the consumer's `maxDelivery`: the library rejects on the last attempt and Qpid's own limit, reached on that same delivery, dead-letters it.
+- **Missing destination on Artemis** is a policy choice. The image's default configuration has `auto-create-queues = true`: a publish to an address that doesn't exist *creates* it and comes back `accepted`. With auto-creation off — as in the integration suite — the attach fails with `amqp:not-found`, like RabbitMQ and Qpid. In every case, a confirmation means *the broker took the message*, never *a consumer is listening*.
+- **Artemis' own attempt limit.** Keep `max-delivery-attempts` above the consumer's `maxDelivery`, so that the library's retry policy decides and `dlq: true` is what dead-letters.
 
-Qpid and Artemis run their own configuration in `integration/` (a declared topology for Qpid, the image defaults for Artemis) — both readable as working examples.
+Each broker runs its own configuration in `integration/` — `definitions.json` for RabbitMQ, `broker.properties` for Artemis (applied on top of the image's generated `broker.xml`), `config.json` + `default.json` for Qpid — all readable as working examples.
 
 ---
 
@@ -682,7 +766,7 @@ Qpid and Artemis run their own configuration in `integration/` (a declared topol
 - **`topic.send()` (scatter-gather RPC)** — not supported. Build aggregation in user code on top of `emit()` if needed.
 - **`@Subscribe` replay** — hardcoded to `streamOffset: 'next'`. PR welcome for a dedicated `@SubscribeStream` exposing the option.
 - **Delayed retry (`retryPolicy`)** — only `'immediate'` is functional in 0.2.x. `fixed` / `exponential` shapes accepted by the type system; runtime falls back to immediate with a boot warning.
-- **Per-broker gaps** — retry / DLQ need the broker to track `delivery-count` (Qpid doesn't), and `send()` / `@Subscribe` need a broadcast destination to work across several instances. See the [broker support matrix](#broker-support).
+- **Per-broker gaps** — `send()` / `@Subscribe` need a broadcast destination to work across several instances, durable subscriptions need a broker that tracks them (not RabbitMQ streams), and Qpid dead-letters through its own `maximumDeliveryAttempts`. See the [broker support matrix](#broker-support).
 
 ## License
 

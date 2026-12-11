@@ -122,7 +122,7 @@ AmqpModule.forRootAsync(&#123;
           <td>Unique logical identifier referenced by decorators
             (<code>&#64;Consume('addr', 'name')</code>) and the DLQ admin URL.</td>
         </tr>
-        <tr><td><code>url</code></td><td><em>(required)</em></td><td>Broker URL (<code>amqp://</code> or <code>amqps://</code>).</td></tr>
+        <tr><td><code>url</code></td><td><em>(required)</em></td><td>Broker URL (<code>amqp://</code> or <code>amqps://</code> — TLS, port 5671 by default).</td></tr>
         <tr>
           <td><code>enabled</code></td>
           <td><code>true</code></td>
@@ -133,6 +133,8 @@ AmqpModule.forRootAsync(&#123;
         </tr>
         <tr><td><code>username</code></td><td><em>(unset)</em></td><td>SASL PLAIN username.</td></tr>
         <tr><td><code>password</code></td><td><em>(unset)</em></td><td>SASL PLAIN password.</td></tr>
+        <tr><td><code>tls</code></td><td><em>(unset)</em></td><td>TLS settings for an <code>amqps://</code> URL (default port 5671), handed to Node's <code>tls.connect()</code>: <code>ca</code> (CA the broker certificate must chain to — Node's root CAs when omitted), <code>cert</code> / <code>key</code> / <code>passphrase</code> (client certificate), <code>servername</code>, <code>rejectUnauthorized</code> (default <code>true</code>). Throws at boot on an <code>amqp://</code> URL.</td></tr>
+        <tr><td><code>saslMechanism</code></td><td><code>'PLAIN'</code> with a username, none otherwise</td><td><code>'EXTERNAL'</code>: authenticate with the TLS client certificate — the broker maps its subject to a user. Requires <code>amqps://</code>, <code>tls.cert</code> + <code>tls.key</code>, and no username / password (each refused at boot).</td></tr>
         <tr><td><code>reconnectLimit</code></td><td><code>-1</code></td><td>Reconnect attempts; <code>-1</code> = forever.</td></tr>
         <tr><td><code>initialReconnectDelayMs</code></td><td><code>100</code></td><td>First retry delay; doubles up to <code>maxReconnectDelayMs</code>.</td></tr>
         <tr><td><code>maxReconnectDelayMs</code></td><td><code>30000</code></td><td>Ceiling for the exponential backoff.</td></tr>
@@ -150,7 +152,8 @@ AmqpModule.forRootAsync(&#123;
           <td><code>replyStreamAddress</code></td>
           <td><em>(unset)</em></td>
           <td><strong>Required if you use <code>send()</code></strong> on this broker — must be
-            pre-declared as a stream queue. Absent → <code>send()</code> throws
+            pre-declared as a broadcast destination: a stream queue on RabbitMQ, a multicast address on
+            Artemis, a fanout exchange on Qpid. Absent → <code>send()</code> throws
             <code>AmqpConnectionError</code>; <code>emit()</code> and <code>&#64;Consume</code> work
             unchanged. See <a routerLink="/request-reply">Request / reply</a>.</td>
         </tr>

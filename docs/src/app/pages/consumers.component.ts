@@ -82,6 +82,16 @@ onCreated(order: OrderBody): void &#123;       // single un-annotated arg = body
           <td><code>100</code></td>
           <td>AMQP credit window — max in-flight unsettled messages.</td>
         </tr>
+        <tr>
+          <td><code>selector</code></td>
+          <td><em>(unset)</em></td>
+          <td>Filter on the broker: only the messages whose <strong>application properties</strong> match
+            reach the handler — <code>"region = 'eu' AND amount &gt; 100"</code>, <code>IN</code>,
+            <code>LIKE</code>, <code>IS NULL</code>. Sent as a JMS selector to Artemis and Qpid, as an AMQP
+            SQL filter to RabbitMQ. A broker that doesn't echo the filter back on attach gets the consumer
+            stopped (error log) rather than unfiltered traffic. RabbitMQ filters on streams only: refused
+            on <code>&#64;Consume</code> there.</td>
+        </tr>
       </tbody>
     </table>
 
@@ -89,9 +99,10 @@ onCreated(order: OrderBody): void &#123;       // single un-annotated arg = body
 
     <p>
       Broadcast / pub-sub semantic — every connected consumer receives every message. The broker-side
-      queue MUST be <code>x-queue-type: stream</code>. The library attaches with
-      <code>rabbitmq:stream-offset-spec: 'next'</code> (JMS topic-like: messages produced while
-      disconnected are lost from the consumer's perspective).
+      destination MUST be a broadcast one: a stream queue on RabbitMQ (attached with
+      <code>rabbitmq:stream-offset-spec: 'next'</code>), a multicast address on Artemis, a fanout
+      exchange on Qpid. JMS topic-like: messages produced while the subscriber is disconnected are lost
+      from its perspective — unless the subscription is <code>durable</code>.
     </p>
 
     <app-code lang="ts">&#64;Subscribe('changes.bulletin')
@@ -109,8 +120,31 @@ onBulletinChanged(change: BulletinChange): void &#123;
           <td><code>100</code></td>
           <td>AMQP credit window. Same meaning as for <code>&#64;Consume</code>.</td>
         </tr>
+        <tr>
+          <td><code>selector</code></td>
+          <td><em>(unset)</em></td>
+          <td>Filter on the broker: only the messages whose <strong>application properties</strong> match
+            reach the handler — <code>"region = 'eu' AND amount &gt; 100"</code>, <code>IN</code>,
+            <code>LIKE</code>, <code>IS NULL</code>. Sent as a JMS selector to Artemis and Qpid, as an AMQP
+            SQL filter to RabbitMQ. A broker that doesn't echo the filter back on attach gets the consumer
+            stopped (error log) rather than unfiltered traffic. RabbitMQ filters on streams only: applied on the stream.</td>
+        </tr>
+        <tr>
+          <td><code>durable</code></td>
+          <td><em>(unset)</em></td>
+          <td>Subscription name. The broker keeps the subscription — and keeps queueing for it — while the
+            subscriber is away, and delivers the backlog when it comes back. Shared between the instances
+            of the service (each message processed once per service). Identified by the connection's
+            container id (the broker <code>name</code>) + this name: make it unique per service. Shutdown
+            detaches without deleting it. Artemis (multicast address) and Qpid (fanout exchange); not
+            RabbitMQ streams — there, a queue per subscriber + <code>&#64;Consume</code>.</td>
+        </tr>
       </tbody>
     </table>
+
+    <app-code lang="ts">// Survives restarts, only EU orders
+&#64;Subscribe('orders.events', &#123; durable: 'billing.orders', selector: "region = 'eu'" &#125;)
+onEuOrder(event: OrderEvent): void &#123; … &#125;</app-code>
 
     <div class="callout">
       <strong>Why no <code>maxDelivery</code> / <code>dlq</code> for topics?</strong> Streams don't

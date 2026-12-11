@@ -40,9 +40,12 @@ import { CodeComponent } from '../code/code.component';
       to its local pending-replies map. Others are accept-and-dropped (the stream offset just advances).
     </p>
 
-    <h3>1. Declare the reply stream broker-side</h3>
+    <h3>1. Declare the reply destination broker-side</h3>
 
-    <p>It MUST be a stream queue (AMQP 1.0 stream offset filter). RabbitMQ 4.x example:</p>
+    <p>
+      It MUST be a <strong>broadcast</strong> destination: every instance sees every reply and keeps its
+      own. On RabbitMQ 4.x, a stream queue:
+    </p>
 
     <app-code lang="json">&#123;
   "queues": [
@@ -61,9 +64,11 @@ import { CodeComponent } from '../code/code.component';
 
     <p>
       Short <code>x-max-age</code> (5 minutes) is fine — replies are consumed almost immediately, and
-      anything older than the longest sensible <code>timeoutMs</code> is dead weight. On Artemis use a
-      regular anycast durable queue. See
-      <a routerLink="/broker-topology">Broker topology</a> for the variants.
+      anything older than the longest sensible <code>timeoutMs</code> is dead weight. On Artemis, a
+      <strong>multicast</strong> address; on Qpid Broker-J, a <strong>fanout exchange</strong> — both
+      verified with two instances sending at once. A plain (anycast) queue works with a single instance
+      only: with several, they compete for replies and each swallows some of the others', which then
+      time out. See <a routerLink="/broker-topology">Broker topology</a> for the variants.
     </p>
 
     <h3>2. Set <code>replyStreamAddress</code> on the broker options</h3>

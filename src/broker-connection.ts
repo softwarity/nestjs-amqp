@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import rhea from 'rhea';
-import type { Connection, EventContext, Message, Receiver, Sender } from 'rhea';
+import type { Connection, EventContext, Message, Receiver, Sender, Source } from 'rhea';
 import { BehaviorSubject, EMPTY, Observable, ReplaySubject, Subject } from 'rxjs';
 import { filter, take } from 'rxjs/operators';
 import { AmqpConnectionError, AmqpPublishError } from './amqp.errors';
@@ -18,6 +18,7 @@ import {
 import type { ResolvedBrokerOptions } from './amqp.options';
 import type { IncomingMessage, StreamOffset } from './amqp.types';
 import { type AmqpBodyCodec, defaultBodyCodec } from './body-codec';
+import { toRheaConnectOptions } from './connection-options';
 import { normalizeIncoming, toRheaOutgoing } from './rhea-adapter';
 import type { ExpectedDestination } from './topology-manifest';
 import type { Span } from '@opentelemetry/api';
@@ -183,26 +184,7 @@ export class BrokerConnection {
       this.logger.log('AMQP disabled (enabled=false) — broker inactive; send/emit/consumers are no-ops');
       return;
     }
-    const url = new URL(this.options.url);
-    // Credentials embedded in the URL (`amqp://user:pass@host`) take effect
-    // only when explicit `username` / `password` options are unset. Lets
-    // callers pass a single connection string without splitting credentials
-    // out into separate config keys — a common 12-factor pattern.
-    const urlUser = url.username ? decodeURIComponent(url.username) : undefined;
-    const urlPass = url.password ? decodeURIComponent(url.password) : undefined;
-    const conn = rhea.connect({
-      host: url.hostname || 'localhost',
-      port: url.port ? Number(url.port) : 5672,
-      transport: url.protocol === 'amqps:' ? 'tls' : 'tcp',
-      username: this.options.username ?? urlUser,
-      password: this.options.password ?? urlPass,
-      container_id: this.options.name,
-      idle_time_out: this.options.idleTimeoutMs,
-      reconnect: true,
-      reconnect_limit: this.options.reconnectLimit,
-      initial_reconnect_delay: this.options.initialReconnectDelayMs,
-      max_reconnect_delay: this.options.maxReconnectDelayMs,
-    });
+    const conn = rhea.connect(toRheaConnectOptions(this.options));
     this.connection = conn;
 
     conn.on('connection_open', () => {
@@ -242,8 +224,19 @@ export class BrokerConnection {
    *
    * `opts.streamOffset` positions the consumer on a stream queue via the
    * `rabbitmq:stream-offset-spec` filter. No effect on classic/quorum queues.
+   *
+   * `opts.selector` asks the broker to filter (see {@link selectorFilterFor}).
+   * A broker that attaches the link without echoing the filter back does not
+   * apply it: the receiver is then closed and the Observable errors, because
+   * handing the handler unfiltered traffic would be worse than consuming
+   * nothing.
+   *
+   * `opts.durable` attaches as a shared durable subscription of that name.
+   * Unsubscribing then **detaches** the link instead of closing it: a close
+   * tells the broker to delete the subscription, a detach keeps it — and keeps
+   * it queueing — until the subscriber comes back.
    */
-  messages$(address: string, opts: { creditWindow: number; streamOffset?: StreamOffset }): Observable<IncomingMessage> {
+  messages$(address: string, opts: ReceiverRequest): Observable<IncomingMessage> {
     if (!this.options.enabled) return EMPTY;
     return new Observable<IncomingMessage>((subscriber) => {
       let receiver: Receiver | undefined;
@@ -257,29 +250,74 @@ export class BrokerConnection {
           subscriber.error(new AmqpConnectionError(`AMQP connection '${this.options.name}' vanished`));
           return;
         }
+        if (opts.selector !== undefined && this.brandDetected === 'rabbitmq' && opts.streamOffset === undefined) {
+          // RabbitMQ filters on stream queues only — and, measured on 4.4,
+          // echoes the filter back on a quorum queue all the same while
+          // delivering everything. The echo check below cannot catch that, so
+          // a selector outside a stream (any @Consume) is refused up front.
+          const reason =
+            `selector "${opts.selector}" on '${address}' refused: RabbitMQ applies filters on stream queues only ` +
+            `(@Subscribe), and accepts then ignores them on other queues — this consumer would get every message`;
+          this.logger.error(reason);
+          subscriber.error(new AmqpConnectionError(reason));
+          return;
+        }
+        if (opts.durable !== undefined && this.brandDetected === 'rabbitmq') {
+          this.logger.warn(`durable subscription '${opts.durable}' on '${address}': RabbitMQ does not track a subscriber's position on a stream over AMQP 1.0 — ` + `messages published while it is away will NOT be replayed. Give the subscriber its own queue bound to an exchange and consume it with @Consume.`);
+        }
+        const filters = {
+          ...(opts.streamOffset !== undefined && this.streamOffsetFilterFor(opts.streamOffset, address)),
+          ...(opts.selector !== undefined && this.selectorFilterFor(opts.selector)),
+        };
         const source: Parameters<Connection['open_receiver']>[0] = {
+          ...(opts.durable !== undefined && { name: opts.durable }),
           source: {
             address: this.toBrokerAddress(address),
-            ...(opts.streamOffset !== undefined && this.streamOffsetFilterFor(opts.streamOffset, address)),
+            ...(Object.keys(filters).length > 0 && { filter: filters }),
+            ...(opts.durable !== undefined && durableSubscriptionSource()),
           },
           autoaccept: false,
           credit_window: opts.creditWindow,
         };
         receiver = conn.open_receiver(source);
-        receiver.on('receiver_open', () => this.logger.debug(`receiver_open '${address}'`));
-        receiver.on('message', (ctx) => {
+        const current = receiver;
+        current.on('receiver_open', () => {
+          this.logger.debug(`receiver_open '${address}'`);
+          if (opts.selector === undefined) return;
+          const refused = this.unappliedFilter(current, filters);
+          if (!refused) return;
+          const reason = `the broker attached '${address}' without the selector "${opts.selector}" (filter '${refused}' not echoed back) — ` + `it does not filter there, so this consumer is stopped rather than fed unfiltered messages`;
+          this.logger.error(reason);
+          if (current.is_open()) current.close();
+          subscriber.error(new AmqpConnectionError(reason));
+        });
+        current.on('message', (ctx) => {
           if (!ctx.message || !ctx.delivery) return;
           subscriber.next({ address, message: normalizeIncoming(ctx.message), delivery: ctx.delivery });
         });
-        receiver.on('receiver_error', (ctx) => {
+        current.on('receiver_error', (ctx) => {
           this.logger.warn(`receiver_error '${address}': ${describeAmqpError(extractAmqpError(ctx))}`);
         });
       });
       return () => {
         sub.unsubscribe();
-        if (receiver?.is_open()) receiver.close();
+        if (!receiver?.is_open()) return;
+        if (opts.durable !== undefined) receiver.detach();
+        else receiver.close();
       };
     });
+  }
+
+  /**
+   * The first filter the broker left out of its attach, if any. AMQP 1.0
+   * has the receiving end echo the filters it actually applies; one that is
+   * missing was not understood, and a filter the broker ignores is a consumer
+   * that silently gets everything (RabbitMQ does exactly that with a JMS
+   * selector).
+   */
+  private unappliedFilter(receiver: Receiver, requested: Record<string, unknown>): string | undefined {
+    const echoed = receiver.remote?.attach?.source?.filter ?? {};
+    return Object.keys(requested).find((key) => !(key in echoed));
   }
 
   /**
@@ -510,7 +548,17 @@ export class BrokerConnection {
     });
     this.senders.clear();
     if (this.replyReceiver?.is_open()) this.replyReceiver.close();
-    if (this.connection?.is_open()) this.connection.close();
+    // Stopped whether or not it is open right now. A connection that is
+    // between two reconnect attempts is not "open", and leaving it alone kept
+    // rhea reconnecting forever after shutdown — the process never exited
+    // while the broker was unreachable or refused us (a bad certificate, say).
+    // Reconnection goes off first: a local close alone does not stop rhea from
+    // scheduling the next attempt when the connection never got established.
+    const conn = this.connection;
+    if (conn) {
+      conn.set_reconnect(false);
+      if (!conn.is_closed()) conn.close();
+    }
     this.connectedSubject.complete();
     this.replyAddressSubject.complete();
     this.repliesSubject.complete();
@@ -530,7 +578,7 @@ export class BrokerConnection {
     // re-opens with `next` again — replies that arrived during the gap are
     // lost; the calling `send()` times out (acceptable).
     const receiver = conn.open_receiver({
-      source: { address, ...this.streamOffsetFilterFor('next', replyStream) },
+      source: { address, ...withFilters(this.streamOffsetFilterFor('next', replyStream)) },
       autoaccept: false,
       credit_window: 100,
     });
@@ -681,12 +729,34 @@ export class BrokerConnection {
    * there is no offset to position — skipping the filter costs nothing and
    * keeps the connection alive.
    */
-  private streamOffsetFilterFor(offset: StreamOffset, address: string): { filter?: Record<string, unknown> } {
-    if (this.brandDetected === 'rabbitmq') return { filter: streamOffsetFilter(offset) };
+  private streamOffsetFilterFor(offset: StreamOffset, address: string): Record<string, unknown> {
+    if (this.brandDetected === 'rabbitmq') return streamOffsetFilter(offset);
     this.logger.debug(
       `stream offset '${String(offset)}' not applied on '${address}' — peer is ${this.brandDetected}, not RabbitMQ`,
     );
     return {};
+  }
+
+  /**
+   * The filter-set entry carrying a selector, in the form the peer
+   * understands. The expression itself is the same everywhere — comparisons
+   * on application properties are common to both syntaxes; only the
+   * descriptor differs:
+   *
+   *   - RabbitMQ 4.x implements the OASIS AMQP SQL filter expression
+   *     (`amqp:sql-filter`), on stream queues. It silently drops the JMS form.
+   *   - Artemis, Qpid Broker-J and most other AMQP 1.0 brokers implement the
+   *     JMS selector of the AMQP JMS mapping
+   *     (`apache.org:selector-filter:string`, code 0x468C00000004).
+   *
+   * Either way the broker must echo it back on attach, or the consumer is
+   * stopped (see {@link messages$}) — a wrong guess fails loudly.
+   */
+  private selectorFilterFor(selector: string): Record<string, unknown> {
+    if (this.brandDetected === 'rabbitmq') {
+      return { 'sql-filter': rhea.types.wrap_described(selector, 'amqp:sql-filter') };
+    }
+    return { 'jms-selector': rhea.types.wrap_described(selector, JMS_SELECTOR_DESCRIPTOR) };
   }
 
   /**
@@ -766,12 +836,38 @@ function readPeerProperties(conn: Connection): Record<string, unknown> | undefin
  *  or a `Date` (interpreted as absolute timestamp). */
 function streamOffsetFilter(offset: StreamOffset): Record<string, unknown> {
   const value = offset instanceof Date ? offset.getTime() : offset;
-  return {
-    'rabbitmq:stream-offset-spec': {
-      descriptor: 'rabbitmq:stream-offset-spec',
-      value,
-    },
-  };
+  // A described type, not a `{ descriptor, value }` object: rhea encodes the
+  // latter as a plain map, which RabbitMQ drops without a word (its attach
+  // echo comes back empty) and Qpid rejects as a decode error.
+  return { 'rabbitmq:stream-offset-spec': rhea.types.wrap_described(value, 'rabbitmq:stream-offset-spec') };
+}
+
+/** `{ filter }` when there is something to filter on, nothing otherwise — an
+ *  empty filter set is still a filter set on the wire. */
+function withFilters(filters: Record<string, unknown>): { filter?: Record<string, unknown> } {
+  return Object.keys(filters).length > 0 ? { filter: filters } : {};
+}
+
+/** `apache.org:selector-filter:string` — the JMS selector descriptor of the
+ *  AMQP JMS mapping, by its numeric code. */
+const JMS_SELECTOR_DESCRIPTOR = 0x468c00000004;
+
+/**
+ * Source terminus of a shared durable subscription, as the AMQP JMS mapping
+ * defines it (the link name carries the subscription name): the broker keeps
+ * the subscription when the link detaches, never expires it, and lets several
+ * links — the instances of one service — share it.
+ */
+function durableSubscriptionSource(): Pick<Source, 'durable' | 'expiry_policy' | 'capabilities'> {
+  return { durable: 2, expiry_policy: 'never', capabilities: ['topic', 'shared'] };
+}
+
+/** What a consumer asks of its receiver link. */
+export interface ReceiverRequest {
+  readonly creditWindow: number;
+  readonly streamOffset?: StreamOffset;
+  readonly selector?: string;
+  readonly durable?: string;
 }
 
 /** AMQP errors hide on different paths of the rhea EventContext depending on

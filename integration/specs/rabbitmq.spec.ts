@@ -2,12 +2,25 @@ import { Test, type TestingModule } from '@nestjs/testing';
 import { firstValueFrom } from 'rxjs';
 import { AmqpDestinations, AmqpModule, AmqpPublishError } from '../../src';
 import { TestHandlersModule } from '../fixtures/test-handlers';
-import { received, resetTestState } from '../fixtures/test-state';
+import { config, counters, received, resetTestState } from '../fixtures/test-state';
 import { waitForAllBrokersReady } from '../fixtures/wait-ready';
 import { enableTracing } from '../fixtures/otel-probe';
 import { collectNext } from '../fixtures/collect';
+import { RabbitDurableQueueModule, TlsHandlersModule } from '../fixtures/external-handlers';
+import {
+  durableSubscriptionSurvivesAbsence,
+  largeMessageRoundTrip,
+  requestReplyAcrossInstances,
+  roundTripOver,
+  selectorFiltersOnApplicationProperties,
+  untrustedCertificateIsRefused,
+} from '../fixtures/external-scenarios';
+import { testPki } from '../fixtures/tls';
 
 const RABBIT_URL = process.env.AMQP_RABBITMQ_URL ?? 'amqp://guest:guest@localhost:5674';
+/** One TLS listener for both: PLAIN without a client certificate, EXTERNAL with one. */
+const RABBIT_TLS_URL = process.env.AMQP_RABBITMQ_TLS_URL ?? 'amqps://guest:guest@localhost:5684';
+const RABBIT_EXTERNAL_URL = process.env.AMQP_RABBITMQ_EXTERNAL_URL ?? 'amqps://localhost:5684';
 
 describe('RabbitMQ — single broker scenarios', () => {
   let mod: TestingModule;
@@ -49,10 +62,14 @@ describe('RabbitMQ — single broker scenarios', () => {
     expect(reply).toEqual({ doubled: 42 });
   });
 
-  it('3. @Subscribe topic broadcast', async () => {
-    const next = firstValueFrom(received.topic);
+  it('3. @Subscribe fan-out — every subscriber gets every message (stream queue)', async () => {
+    // Two subscribers on one stream: each reads the log on its own, so both
+    // get the message.
+    const a = firstValueFrom(received.topic);
+    const b = firstValueFrom(received.topicB);
     expect(amqp.topic('integ.broadcast').emit({ tick: 1 })).toBe(true);
-    expect(await next).toEqual({ tick: 1 });
+    expect(await a).toEqual({ tick: 1 });
+    expect(await b).toEqual({ tick: 1 });
   });
 
   it('4. retry on throw — handler is invoked again until it succeeds', async () => {
@@ -70,6 +87,18 @@ describe('RabbitMQ — single broker scenarios', () => {
     expect(seen.map((s) => s.attempt)).toEqual([1, 2, 3]);
   });
 
+  it('4b. retry exhausted — maxDelivery stops redelivery at exactly N attempts', async () => {
+    // The handler never succeeds. With maxDelivery 10 and no DLQ, the library
+    // must accept (drop) the message on the 10th attempt — counted from the
+    // broker's delivery-count — well before the broker's own limit (x-delivery-limit 20, or forever on a broker without one).
+    config.retrySucceedsAt = Number.POSITIVE_INFINITY;
+    const attempts = collectNext(received.retry, 10, 20_000);
+    amqp.queue('integ.retry').emit({ flow: 'exhausted' });
+    expect((await attempts).map((s) => s.attempt)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    await new Promise((r) => setTimeout(r, 1_500));
+    expect(counters.retry).toBe(10);
+  });
+
   it('5. DLQ on permanent failure — message lands in the broker DLQ', async () => {
     // Handler throws on every invocation; the lib's retry policy eventually
     // calls reject() and RabbitMQ routes via integ.dlx → integ.dlq-holding,
@@ -80,6 +109,9 @@ describe('RabbitMQ — single broker scenarios', () => {
     amqp.queue('integ.dlq-test').emit({ doomed: true });
     const [body] = await seen;
     expect(body).toEqual({ doomed: true });
+    // Exactly maxDelivery attempts: the library's reject() on the 3rd routed
+    // it, not the queue's x-delivery-limit (20) running out.
+    expect(counters.dlq).toBe(3);
   });
 
   it('6. body codec — Date round-trip', async () => {
@@ -139,9 +171,53 @@ describe('RabbitMQ — single broker scenarios', () => {
     }
   });
 
-  // Kept last, and it must stay last: RabbitMQ answers a bad attach by
-  // failing the whole session, which takes the consumer receivers on it down
-  // with the sender. Anything after this test would see no deliveries.
+  it('11. send() across two instances — every reply reaches the instance that asked (stream reply queue)', async () => {
+    await requestReplyAcrossInstances(amqp, { url: RABBIT_URL, replyStreamAddress: 'integ.replies' });
+  });
+
+  it('12. durable subscription, the RabbitMQ way — a queue of its own, bound to a fanout exchange', async () => {
+    // A stream does not track a subscriber's position over AMQP 1.0, so the
+    // `durable` option has nothing to hold on to here (the library warns).
+    // What does hold what was published while the subscriber was away is a
+    // queue: integ.durable-topic.billing, bound to the integ.durable-topic
+    // exchange, consumed with @Consume.
+    await durableSubscriptionSurvivesAbsence({ url: RABBIT_URL }, RabbitDurableQueueModule, (body) =>
+      amqp.topic('/exchanges/integ.durable-topic').emitConfirmed(body),
+    );
+  });
+
+  it('13. selector — the subscriber only gets the messages its application properties match (SQL filter on a stream)', async () => {
+    await selectorFiltersOnApplicationProperties(amqp);
+  });
+
+  it('14. large message — 4 MiB round-trip, intact', async () => {
+    await largeMessageRoundTrip(amqp);
+  });
+
+  it('15. TLS — amqps:// with the test CA, SASL PLAIN', async () => {
+    await roundTripOver({ url: RABBIT_TLS_URL, tls: { ca: testPki().ca } }, [TlsHandlersModule]);
+  });
+
+  it('16. SASL EXTERNAL — the client certificate is the identity', async () => {
+    const { ca, cert, key } = testPki();
+    await roundTripOver({ url: RABBIT_EXTERNAL_URL, saslMechanism: 'EXTERNAL', tls: { ca, cert, key } }, [
+      TlsHandlersModule,
+    ]);
+  });
+
+  it('16b. SASL EXTERNAL — a certificate the test CA did not sign gets no connection', async () => {
+    const { ca, rogueCert, rogueKey } = testPki();
+    await untrustedCertificateIsRefused({
+      url: RABBIT_EXTERNAL_URL,
+      saslMechanism: 'EXTERNAL',
+      tls: { ca, cert: rogueCert, key: rogueKey },
+    });
+  });
+
+  // Kept last, and it must stay last — after 11 to 16 too: RabbitMQ answers a
+  // bad attach by failing the whole session, which takes the consumer
+  // receivers on it down with the sender. Anything after this test would see
+  // no deliveries.
   // (That collateral damage is a library robustness issue, tracked separately.)
   it('10. emitConfirmed — an address nothing is bound to surfaces an error', async () => {
     const err: unknown = await firstValueFrom(

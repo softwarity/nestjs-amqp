@@ -198,3 +198,44 @@ describe('@Subscribe (topic)', () => {
     expect(meta.options.maxWindow).toBe(25);
   });
 });
+
+describe('selector and durable subscriptions', () => {
+  it('@Consume records a selector', () => {
+    class Handler {
+      @Consume('orders.created', { selector: "region = 'eu'" })
+      onCreated(): void {}
+    }
+    expect(readMeta(Handler.prototype, 'onCreated').options.selector).toBe("region = 'eu'");
+  });
+
+  it('@Subscribe records a selector and a durable subscription name', () => {
+    class Handler {
+      @Subscribe('changes.bulletin', 'analytics', { selector: 'priority > 3', durable: 'billing.changes' })
+      onChange(): void {}
+    }
+    const meta = readMeta(Handler.prototype, 'onChange');
+    expect(meta.options.selector).toBe('priority > 3');
+    expect(meta.options.durable).toBe('billing.changes');
+    // Still a topic subscription: no retry, no DLQ.
+    expect(meta.options.maxDelivery).toBe(1);
+    expect(meta.options.dlq).toBe(false);
+  });
+
+  it('leaves both unset by default — not even as undefined keys', () => {
+    class Handler {
+      @Subscribe('changes.bulletin')
+      onChange(): void {}
+    }
+    const options = readMeta(Handler.prototype, 'onChange').options;
+    expect('selector' in options).toBe(false);
+    expect('durable' in options).toBe(false);
+  });
+
+  it.each([
+    ['an empty selector on @Consume', () => Consume('a', { selector: '' })],
+    ['a blank selector on @Subscribe', () => Subscribe('a', { selector: '   ' })],
+    ['an empty durable name', () => Subscribe('a', { durable: '' })],
+  ])('throws at boot on %s — it would silently mean "everything" / "not durable"', (_label, decorate) => {
+    expect(decorate).toThrow(/must be a non-empty string/);
+  });
+});

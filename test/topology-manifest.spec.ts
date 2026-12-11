@@ -114,6 +114,12 @@ describe('topology manifest generators', () => {
       expect(out).toContain('<multicast/>');
     });
 
+    it('emits the reply address as multicast, so every instance sees every reply', () => {
+      const out = gen.generate(baseManifest);
+      expect(out).toContain('<address name="main.replies">\n      <multicast/>\n    </address>');
+      expect(out).not.toContain('<queue name="main.replies">');
+    });
+
     it('emits dead-letter-address on EVERY consumer queue when defaultDlqAddress is set', () => {
       const out = gen.generate(baseManifest);
       expect(out).toContain('<address-setting match="orders.create">');
@@ -142,10 +148,16 @@ describe('topology manifest generators', () => {
       expect(names).toContainEqual({ name: 'orders.create', type: 'standard' });
     });
 
-    it('warns about streams in the _meta block when present', () => {
+    it('emits a fanout exchange for each @Subscribe destination and for the reply address', () => {
       const parsed = JSON.parse(gen.generate(baseManifest));
-      expect(parsed._meta.streams_warning).toMatch(/no native stream queue type/);
-      expect(parsed._meta.streams_warning).toContain('changes.bulletin');
+      expect(parsed.exchanges).toEqual([
+        { name: 'changes.bulletin', type: 'fanout', durable: true },
+        { name: 'main.replies', type: 'fanout', durable: true },
+      ]);
+      const queueNames = parsed.queues.map((q: { name: string }) => q.name);
+      expect(queueNames).not.toContain('changes.bulletin');
+      expect(queueNames).not.toContain('main.replies');
+      expect(queueNames).toContain('main.dlq');
     });
   });
 

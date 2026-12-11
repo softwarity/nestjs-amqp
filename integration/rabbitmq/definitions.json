@@ -5,6 +5,12 @@
       "name": "guest",
       "password": "guest",
       "tags": "administrator"
+    },
+    {
+      "name": "integ-client",
+      "password_hash": "",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": ""
     }
   ],
   "vhosts": [
@@ -19,6 +25,13 @@
       "configure": ".*",
       "write": ".*",
       "read": ".*"
+    },
+    {
+      "user": "integ-client",
+      "vhost": "/",
+      "configure": "",
+      "write": "^(integ\\..*|amq\\.default)$",
+      "read": "^integ\\..*"
     }
   ],
   "exchanges": [
@@ -26,6 +39,15 @@
       "name": "integ.dlx",
       "vhost": "/",
       "type": "direct",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    },
+    {
+      "name": "integ.durable-topic",
+      "vhost": "/",
+      "type": "fanout",
       "durable": true,
       "auto_delete": false,
       "internal": false,
@@ -130,6 +152,43 @@
       "arguments": {
         "x-queue-type": "quorum"
       }
+    },
+    {
+      "name": "integ.filtered",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "stream",
+        "x-max-age": "10m"
+      }
+    },
+    {
+      "name": "integ.durable-topic.billing",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "integ.large",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "integ.tls",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum"
+      }
     }
   ],
   "bindings": [
@@ -147,6 +206,14 @@
       "destination": "integ.dlq-holding",
       "destination_type": "queue",
       "routing_key": "integ.dlq-test",
+      "arguments": {}
+    },
+    {
+      "source": "integ.durable-topic",
+      "vhost": "/",
+      "destination": "integ.durable-topic.billing",
+      "destination_type": "queue",
+      "routing_key": "",
       "arguments": {}
     }
   ]

@@ -191,9 +191,12 @@ class ArtemisGenerator implements TopologyManifestGenerator {
       );
     }
     if (m.replyStreamAddress) {
-      addresses.push(
-        `    <address name="${m.replyStreamAddress}">\n      <anycast><queue name="${m.replyStreamAddress}"><durable>true</durable></queue></anycast>\n    </address>`,
-      );
+      // Multicast, like the @Subscribe destinations: every instance's reply
+      // receiver gets its own subscription queue and sees every reply, then
+      // keeps its own by correlation prefix — what a RabbitMQ stream gives.
+      // An anycast queue would hand each reply to ONE instance, and a reply
+      // landing on the wrong one is dropped while its caller times out.
+      addresses.push(`    <address name="${m.replyStreamAddress}">\n      <multicast/>\n    </address>`);
     }
 
     const header =
@@ -219,20 +222,19 @@ class QpidGenerator implements TopologyManifestGenerator {
     const queues = m.destinations
       .filter((d) => d.kind === 'queue')
       .map((d) => ({ name: d.address, type: 'standard', durable: true }));
-    const streams = m.destinations.filter((d) => d.kind === 'stream');
+    // Broadcast destinations are fanout exchanges: Qpid Broker-J has no stream
+    // queue, but a receiver attaching to an exchange gets a queue of its own
+    // bound to it — so each subscriber sees every message, and a durable
+    // subscription keeps its queue while the subscriber is away. Same for the
+    // reply address: every instance sees every reply.
+    const exchanges = m.destinations.filter((d) => d.kind === 'stream').map((d) => ({ name: d.address, type: 'fanout', durable: true }));
     if (m.defaultDlqAddress) {
       queues.push({ name: m.defaultDlqAddress, type: 'standard', durable: true });
     }
     if (m.replyStreamAddress) {
-      queues.push({ name: m.replyStreamAddress, type: 'standard', durable: true });
+      exchanges.push({ name: m.replyStreamAddress, type: 'fanout', durable: true });
     }
-    const meta: Record<string, string> = metaBlock(m.brokerName, 'qpid');
-    if (streams.length > 0) {
-      meta.streams_warning =
-        `Qpid Broker-J has no native stream queue type — addresses (${streams.map((s) => s.address).join(', ')}) ` +
-        `need a per-instance pattern (queue per subscriber bound to a topic exchange).`;
-    }
-    return JSON.stringify({ _meta: meta, queues }, null, 2) + '\n';
+    return JSON.stringify({ _meta: metaBlock(m.brokerName, 'qpid'), queues, exchanges }, null, 2) + '\n';
   }
 }
 

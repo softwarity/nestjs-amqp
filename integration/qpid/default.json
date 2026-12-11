@@ -23,11 +23,6 @@
       "durable": true
     },
     {
-      "name": "integ.broadcast",
-      "type": "standard",
-      "durable": true
-    },
-    {
       "name": "integ.retry",
       "type": "standard",
       "durable": true
@@ -38,15 +33,11 @@
       "durable": true,
       "alternateBinding": {
         "destination": "integ.dlq-holding"
-      }
+      },
+      "maximumDeliveryAttempts": 3
     },
     {
       "name": "integ.dlq-holding",
-      "type": "standard",
-      "durable": true
-    },
-    {
-      "name": "integ.replies",
       "type": "standard",
       "durable": true
     },
@@ -63,6 +54,38 @@
     {
       "name": "integ.trace",
       "type": "standard",
+      "durable": true
+    },
+    {
+      "name": "integ.large",
+      "type": "standard",
+      "durable": true
+    },
+    {
+      "name": "integ.tls",
+      "type": "standard",
+      "durable": true
+    }
+  ],
+  "exchanges": [
+    {
+      "name": "integ.broadcast",
+      "type": "fanout",
+      "durable": true
+    },
+    {
+      "name": "integ.replies",
+      "type": "fanout",
+      "durable": true
+    },
+    {
+      "name": "integ.filtered",
+      "type": "fanout",
+      "durable": true
+    },
+    {
+      "name": "integ.durable-topic",
+      "type": "fanout",
       "durable": true
     }
   ]

@@ -1,13 +1,5 @@
 export { AmqpModule } from './amqp.module';
-export {
-  type AmqpModuleAsyncOptions,
-  type AmqpOptionsFactory,
-  type BrokerOptions,
-  type ResolvedAmqpModuleOptions,
-  type ResolvedBrokerOptions,
-  type SingleBrokerOptions,
-  AMQP_MODULE_OPTIONS,
-} from './amqp.options';
+export { type AmqpModuleAsyncOptions, type AmqpOptionsFactory, type AmqpSaslMechanism, type AmqpTlsOptions, type BrokerOptions, type ResolvedAmqpModuleOptions, type ResolvedBrokerOptions, type SingleBrokerOptions, AMQP_MODULE_OPTIONS } from './amqp.options';
 
 // Multi-broker primitives. `BrokerRegistry` is exposed so advanced users can
 // reach a specific broker imperatively (e.g. dual-write across brokers);

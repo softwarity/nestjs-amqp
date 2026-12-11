@@ -101,8 +101,18 @@ export class FakeSender extends FakeEmitter {
 export class FakeReceiver extends FakeEmitter {
   opened = true;
   readonly credits: number[] = [];
+  /** How the link ended: `'close'` deletes a durable subscription broker-side,
+   *  `'detach'` keeps it. */
+  ended?: 'close' | 'detach';
+  /** The peer's attach, as rhea exposes it — set by a spec to play the
+   *  broker's answer (its echoed filter set, above all). */
+  remote?: { attach?: { source?: { filter?: Record<string, unknown> | null } | null } };
 
-  constructor(readonly address: string) {
+  constructor(
+    readonly address: string,
+    /** Everything the library passed to `open_receiver`. */
+    readonly options: Record<string, unknown> = {},
+  ) {
     super();
   }
 
@@ -114,10 +124,12 @@ export class FakeReceiver extends FakeEmitter {
 
   close(): void {
     this.opened = false;
+    this.ended = 'close';
   }
 
   detach(): void {
     this.opened = false;
+    this.ended = 'detach';
   }
 
   is_open(): boolean {
@@ -137,6 +149,11 @@ export class FakeConnection extends FakeEmitter {
    *  broker a session, which is what the channel-exhaustion bug was about). */
   openedSenders = 0;
   opened = true;
+  /** Set by `close()` only: "not open" (between two reconnect attempts) and
+   *  "closed by us" are different states, and shutdown must reach the latter. */
+  closedLocally = false;
+  /** Last value given to `set_reconnect` — `false` once shutdown disabled it. */
+  reconnect: boolean | number = true;
 
   open_sender(options: { target?: { address?: string } } | string): FakeSender {
     const address = typeof options === 'string' ? options : (options.target?.address ?? '');
@@ -151,13 +168,18 @@ export class FakeConnection extends FakeEmitter {
   open_receiver(options: { source?: { address?: string } | string } | string): FakeReceiver {
     const source = typeof options === 'string' ? options : options.source;
     const address = typeof source === 'string' ? source : (source?.address ?? '');
-    const receiver = new FakeReceiver(address);
+    const receiver = new FakeReceiver(address, typeof options === 'string' ? {} : (options as Record<string, unknown>));
     this.receivers.push(receiver);
     return receiver;
   }
 
+  set_reconnect(reconnect: boolean | number): void {
+    this.reconnect = reconnect;
+  }
+
   close(): void {
     this.opened = false;
+    this.closedLocally = true;
   }
 
   is_open(): boolean {
@@ -165,6 +187,6 @@ export class FakeConnection extends FakeEmitter {
   }
 
   is_closed(): boolean {
-    return !this.opened;
+    return this.closedLocally;
   }
 }

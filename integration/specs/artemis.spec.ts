@@ -1,25 +1,38 @@
 import { Test, type TestingModule } from '@nestjs/testing';
 import { firstValueFrom } from 'rxjs';
-import { AmqpDestinations, AmqpModule } from '../../src';
+import { AmqpDestinations, AmqpModule, AmqpPublishError } from '../../src';
 import { TestHandlersModule } from '../fixtures/test-handlers';
-import { received, resetTestState } from '../fixtures/test-state';
+import { config, counters, received, resetTestState } from '../fixtures/test-state';
 import { waitForAllBrokersReady } from '../fixtures/wait-ready';
 import { enableTracing } from '../fixtures/otel-probe';
 import { collectNext } from '../fixtures/collect';
+import { DurableSubscriberModule, TlsHandlersModule } from '../fixtures/external-handlers';
+import {
+  durableSubscriptionSurvivesAbsence,
+  largeMessageRoundTrip,
+  requestReplyAcrossInstances,
+  roundTripOver,
+  selectorFiltersOnApplicationProperties,
+  untrustedCertificateIsRefused,
+} from '../fixtures/external-scenarios';
+import { testPki } from '../fixtures/tls';
 
 const ARTEMIS_URL = process.env.AMQP_ARTEMIS_URL ?? 'amqp://artemis:artemis@localhost:5675';
+/** TLS acceptor, SASL PLAIN. */
+const ARTEMIS_TLS_URL = process.env.AMQP_ARTEMIS_TLS_URL ?? 'amqps://artemis:artemis@localhost:5685';
+/** TLS acceptor demanding a client certificate, SASL EXTERNAL only. */
+const ARTEMIS_EXTERNAL_URL = process.env.AMQP_ARTEMIS_EXTERNAL_URL ?? 'amqps://localhost:5695';
 
 /**
- * Artemis runs with the image's default broker.xml (we don't mount a custom
- * one — it would short-circuit the image's instance init). That config has
- * `auto-create-queues = true`, which covers most scenarios. The two scenarios
- * that need explicit topology config are skipped on Artemis with a comment:
- *   - #3 broadcast: needs a multicast address declared in broker.xml
- *   - #5 DLQ: needs a `<dead-letter-address>` + the catch-all DLQ declared
+ * Artemis runs with the topology declared in `integration/artemis/
+ * broker.properties`, applied on top of the image's generated broker.xml:
+ * anycast queues for work queues, multicast addresses for broadcast and for
+ * replies, a dead-letter address on the DLQ scenario's queue, auto-creation
+ * off, and two TLS acceptors (PLAIN, and client certificate + EXTERNAL).
  *
- * Both are fully covered on RabbitMQ where we mount a full `definitions.json`.
+ * Every scenario runs; none is skipped.
  */
-describe('ActiveMQ Artemis — single broker scenarios', () => {
+describe('Apache Artemis — single broker scenarios', () => {
   let mod: TestingModule;
   let amqp: AmqpDestinations;
 
@@ -59,10 +72,15 @@ describe('ActiveMQ Artemis — single broker scenarios', () => {
     expect(reply).toEqual({ doubled: 42 });
   });
 
-  // Multicast / topic broadcast requires `<address name="integ.broadcast"><multicast/></address>`
-  // declared in broker.xml. Skipped here because we run with the image's
-  // default config (see file header). The RabbitMQ spec covers this scenario.
-  it.skip('3. @Subscribe topic broadcast — needs broker.xml mount', () => {});
+  it('3. @Subscribe fan-out — every subscriber gets every message (multicast address)', async () => {
+    // Two subscribers on one multicast address: Artemis gives each attached
+    // receiver its own subscription queue, so both get the message.
+    const a = firstValueFrom(received.topic);
+    const b = firstValueFrom(received.topicB);
+    expect(amqp.topic('integ.broadcast').emit({ tick: 1 })).toBe(true);
+    expect(await a).toEqual({ tick: 1 });
+    expect(await b).toEqual({ tick: 1 });
+  });
 
   it('4. retry on throw — handler is invoked again until it succeeds', async () => {
     // See rabbitmq.spec.ts for the rationale on counting invocations
@@ -75,10 +93,30 @@ describe('ActiveMQ Artemis — single broker scenarios', () => {
     expect(seen.map((s) => s.attempt)).toEqual([1, 2, 3]);
   });
 
-  // DLQ via DLX requires a `<dead-letter-address>` setting on the queue plus
-  // the catch-all DLQ declared in broker.xml. Skipped for the same reason
-  // as #3. Covered by RabbitMQ.
-  it.skip('5. DLQ on permanent failure — needs broker.xml mount', () => {});
+  it('4b. retry exhausted — maxDelivery stops redelivery at exactly N attempts', async () => {
+    // The handler never succeeds. With maxDelivery 10 and no DLQ, the library
+    // must accept (drop) the message on the 10th attempt — counted from the
+    // broker's delivery-count — well before the broker's own limit (max-delivery-attempts 20, or forever on a broker without one).
+    config.retrySucceedsAt = Number.POSITIVE_INFINITY;
+    const attempts = collectNext(received.retry, 10, 20_000);
+    amqp.queue('integ.retry').emit({ flow: 'exhausted' });
+    expect((await attempts).map((s) => s.attempt)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    await new Promise((r) => setTimeout(r, 1_500));
+    expect(counters.retry).toBe(10);
+  });
+
+  it('5. DLQ on permanent failure — message lands on the dead-letter address', async () => {
+    // integ.dlq-test carries dead-letter-address = integ.dlq-holding, and a
+    // max-delivery-attempts (5) ABOVE the consumer's maxDelivery (3).
+    const seen = collectNext(received.dlqHolding, 1, 30_000);
+    amqp.queue('integ.dlq-test').emit({ doomed: true });
+    const [body] = await seen;
+    expect(body).toEqual({ doomed: true });
+    // Exactly maxDelivery attempts: it is the library's reject() on the 3rd
+    // that dead-lettered the message — Artemis counts delivery-count right —
+    // not the broker giving up on its own after 5.
+    expect(counters.dlq).toBe(3);
+  });
 
   it('6. body codec — Date round-trip', async () => {
     const sent = { when: new Date('2026-05-28T12:34:56.000Z'), label: 'now' };
@@ -104,15 +142,17 @@ describe('ActiveMQ Artemis — single broker scenarios', () => {
     expect(await next).toEqual({ confirmed: true });
   });
 
-  it('9. emitConfirmed — auto-create means an unknown address is still accepted', async () => {
-    // Broker policy, not library behaviour: this image runs with
-    // `auto-create-queues = true`, so Artemis creates the address instead of
-    // releasing the message. A confirmation says "the broker took it", never
-    // "a consumer is listening". With auto-create off, the same publish comes
-    // back as 'released' (or the attach fails → 'unsent'), like RabbitMQ.
-    await expect(
-      firstValueFrom(amqp.queue('integ.auto-created-by-confirm').emitConfirmed({ n: 1 }, { timeoutMs: 10_000 })),
-    ).resolves.toBeUndefined();
+  it('9. emitConfirmed — an address that does not exist surfaces an error', async () => {
+    // auto-create-queues and auto-create-addresses are off in this topology,
+    // so a typo in an address fails the link attach — the same answer as
+    // RabbitMQ 4.x and Qpid, instead of a queue silently created for nobody.
+    const err: unknown = await firstValueFrom(
+      amqp.queue('integ.nowhere-at-all').emitConfirmed({ lost: true }, { timeoutMs: 10_000 }),
+    ).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(AmqpPublishError);
+    expect((err as AmqpPublishError).outcome).toBe('unsent');
+    expect((err as AmqpPublishError).condition).toBe('amqp:not-found');
   });
 
   it('10. trace context crosses the broker — publisher span to consumer span', async () => {
@@ -132,5 +172,43 @@ describe('ActiveMQ Artemis — single broker scenarios', () => {
     } finally {
       probe.disable();
     }
+  });
+
+  it('11. send() across two instances — every reply reaches the instance that asked (multicast reply address)', async () => {
+    await requestReplyAcrossInstances(amqp, { url: ARTEMIS_URL, replyStreamAddress: 'integ.replies' });
+  });
+
+  it('12. durable subscription — what is published while the subscriber is away is delivered when it returns', async () => {
+    await durableSubscriptionSurvivesAbsence({ url: ARTEMIS_URL }, DurableSubscriberModule, (body) =>
+      amqp.topic('integ.durable-topic').emitConfirmed(body),
+    );
+  });
+
+  it('13. selector — the subscriber only gets the messages its application properties match', async () => {
+    await selectorFiltersOnApplicationProperties(amqp);
+  });
+
+  it('14. large message — 4 MiB round-trip, intact', async () => {
+    await largeMessageRoundTrip(amqp);
+  });
+
+  it('15. TLS — amqps:// with the test CA, SASL PLAIN', async () => {
+    await roundTripOver({ url: ARTEMIS_TLS_URL, tls: { ca: testPki().ca } }, [TlsHandlersModule]);
+  });
+
+  it('16. SASL EXTERNAL — the client certificate is the identity', async () => {
+    const { ca, cert, key } = testPki();
+    await roundTripOver({ url: ARTEMIS_EXTERNAL_URL, saslMechanism: 'EXTERNAL', tls: { ca, cert, key } }, [
+      TlsHandlersModule,
+    ]);
+  });
+
+  it('16b. SASL EXTERNAL — a certificate the test CA did not sign gets no connection', async () => {
+    const { ca, rogueCert, rogueKey } = testPki();
+    await untrustedCertificateIsRefused({
+      url: ARTEMIS_EXTERNAL_URL,
+      saslMechanism: 'EXTERNAL',
+      tls: { ca, cert: rogueCert, key: rogueKey },
+    });
   });
 });

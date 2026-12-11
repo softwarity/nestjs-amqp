@@ -1,4 +1,4 @@
-import type { Message, MessageProperties } from 'rhea';
+import type { Message, MessageHeader, MessageProperties } from 'rhea';
 
 /**
  * Thin compatibility layer between the rhea Message layout and the package's
@@ -17,11 +17,19 @@ import type { Message, MessageProperties } from 'rhea';
  * with arbitrary top-level fields would clutter the API. So we bridge the
  * two layouts here:
  *
- *   - `normalizeIncoming` reconstructs `properties` from rhea's flat layout
+ *   - `normalizeIncoming` reconstructs `properties` — and `header` — from
+ *     rhea's flat layout
  *   - `toRheaOutgoing`    flattens our nested layout into what rhea expects
  *
  * Map sections (`application_properties`, `message_annotations`) are already
  * nested by rhea — they pass through unchanged.
+ *
+ * The `header` section is decoded flat too (`msg.delivery_count`, …). For a
+ * long time only `properties` was rebuilt, so `header.delivery_count` read as
+ * absent on every broker: `maxDelivery` never tripped, `dlq: true` never
+ * rejected, and a broker-side limit (RabbitMQ's `x-delivery-limit`, Artemis'
+ * `max-delivery-attempts`) was what eventually ended a failing message's
+ * retries — or nothing did, on a broker without one.
  */
 
 /** Standard AMQP 1.0 properties section fields, in declaration order. Mirror
@@ -43,11 +51,15 @@ export const AMQP_PROPERTIES_KEYS = [
   'reply_to_group_id',
 ] as const satisfies ReadonlyArray<keyof MessageProperties>;
 
-/** Return a shallow clone of `message` with `properties` reconstructed from
- *  the top-level fields rhea posts there. Original top-level fields are
- *  preserved (some user code or tests may read them directly — we don't want
+/** Standard AMQP 1.0 header section fields, mirror of rhea's `header`
+ *  composite (`rhea/lib/message.js`). */
+export const AMQP_HEADER_KEYS = ['durable', 'priority', 'ttl', 'first_acquirer', 'delivery_count'] as const satisfies ReadonlyArray<keyof MessageHeader>;
+
+/** Return a shallow clone of `message` with `properties` and `header`
+ *  reconstructed from the top-level fields rhea posts there. Original
+ *  top-level fields are preserved (some user code or tests may read them directly — we don't want
  *  to break that). Fields that are `undefined` or `null` are omitted from
- *  `properties` so callers can use a simple truthy check. */
+ *  `properties` and `header` so callers can use a simple truthy check. */
 export function normalizeIncoming(message: Message): Message {
   const m = message as Message & Record<string, unknown>;
   const properties: MessageProperties = {};
@@ -55,7 +67,15 @@ export function normalizeIncoming(message: Message): Message {
     const v = m[key];
     if (v !== undefined && v !== null) (properties as Record<string, unknown>)[key] = v;
   }
-  return { ...message, properties };
+  const header: MessageHeader = {};
+  for (const key of AMQP_HEADER_KEYS) {
+    const v = m[key];
+    if (v !== undefined && v !== null) (header as Record<string, unknown>)[key] = v;
+  }
+  // A nested `header` only exists when someone built the message by hand
+  // (rhea never does); it is taken as authoritative, like `properties` on the
+  // way out.
+  return { ...message, properties, header: { ...header, ...message.header } };
 }
 
 /** Return a shallow clone of `message` with `properties` flattened to the

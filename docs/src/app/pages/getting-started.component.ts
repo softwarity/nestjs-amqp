@@ -27,7 +27,7 @@ import { CodeComponent } from '../code/code.component';
     <ul>
       <li>Node.js &ge; 20 (&ge; 20.19 or &ge; 22.12 with NestJS 12, which ships as ESM only)</li>
       <li>NestJS &ge; 10 (tested with 10, 11 and 12)</li>
-      <li>Brokers: RabbitMQ 4.x, ActiveMQ Artemis, Apache Qpid</li>
+      <li>Brokers: RabbitMQ 4.x, Apache Artemis, Apache Qpid Broker-J</li>
     </ul>
 
     <h3>1. Install</h3>

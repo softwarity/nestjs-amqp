@@ -67,9 +67,7 @@ export class AmqpConsumerExplorer implements OnModuleInit, OnModuleDestroy {
         if (meta) {
           const broker = this.resolveBroker(meta, instance, name);
           this.wire(broker, instance, prototype, name, meta);
-          perBroker
-            .get(broker.options.name)
-            ?.push(`@${decoratorName(meta)} ${meta.address} -> ${describeHandler(instance, name)}`);
+          perBroker.get(broker.options.name)?.push(`@${decoratorName(meta)} ${meta.address}${describeSubscription(meta)} -> ${describeHandler(instance, name)}`);
         }
       });
     });
@@ -151,10 +149,7 @@ export class AmqpConsumerExplorer implements OnModuleInit, OnModuleDestroy {
       );
     }
     const params = this.readAndValidateParams(meta, prototype, methodName, ctor, method.length);
-    this.logger.debug(
-      `@${decoratorName(meta)} '${meta.address}' -> ${ctor}.${methodName} on broker '${broker.options.name}' ` +
-        `(maxDelivery=${meta.options.maxDelivery}, retryPolicy=${describeRetryPolicy(meta.options.retryPolicy)}, dlq=${meta.options.dlq})`,
-    );
+    this.logger.debug(`@${decoratorName(meta)} '${meta.address}' -> ${ctor}.${methodName} on broker '${broker.options.name}' ` + `(maxDelivery=${meta.options.maxDelivery}, retryPolicy=${describeRetryPolicy(meta.options.retryPolicy)}, dlq=${meta.options.dlq}` + `${meta.options.selector !== undefined ? `, selector="${meta.options.selector}"` : ''}` + `${meta.options.durable !== undefined ? `, durable='${meta.options.durable}'` : ''})`);
     // Register the destination on the broker so the topology manifest, if
     // enabled, can list it broker-side on first connection_open.
     broker.registerExpectedDestination({
@@ -163,7 +158,12 @@ export class AmqpConsumerExplorer implements OnModuleInit, OnModuleDestroy {
       dlq: meta.options.dlq,
     });
     const sub = broker
-      .messages$(meta.address, { creditWindow: meta.options.maxWindow, streamOffset: meta.options.streamOffset })
+      .messages$(meta.address, {
+        creditWindow: meta.options.maxWindow,
+        streamOffset: meta.options.streamOffset,
+        selector: meta.options.selector,
+        durable: meta.options.durable,
+      })
       .subscribe({
         next: (incoming) => this.dispatch(broker, instance, method, params, meta, incoming),
         error: (err) => this.logger.error(`messages$ '${meta.address}' errored: ${describe(err)}`),
@@ -437,6 +437,14 @@ function describeHandler(instance: object, methodName: string): string {
 
 function decoratorName(meta: ConsumerMetadata): 'Consume' | 'Subscribe' {
   return meta.kind === 'consume' ? 'Consume' : 'Subscribe';
+}
+
+/** Boot-log suffix for the options that change what a consumer receives. */
+function describeSubscription(meta: ConsumerMetadata): string {
+  const parts: string[] = [];
+  if (meta.options.durable !== undefined) parts.push(`durable '${meta.options.durable}'`);
+  if (meta.options.selector !== undefined) parts.push(`selector "${meta.options.selector}"`);
+  return parts.length > 0 ? ` (${parts.join(', ')})` : '';
 }
 
 function describeRetryPolicy(policy: RetryPolicy): string {

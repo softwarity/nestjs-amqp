@@ -13,7 +13,10 @@ jobs:
           node-version: '24'
           cache: 'npm'
       - run: npm ci
-      - name: Start both broker containers
+      - name: Generate the test PKI (TLS / SASL EXTERNAL scenarios)
+        # The brokers mount it at boot: it must exist before `compose up`.
+        run: integration/tls/generate.sh
+      - name: Start the broker containers
         run: docker compose -f integration/docker-compose.yml up -d --wait
       - name: Run multi-broker integration spec
         env:

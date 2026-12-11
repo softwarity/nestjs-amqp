@@ -248,98 +248,185 @@ volumes:
       definitions.
     </div>
 
-    <h2>Apache ActiveMQ Artemis</h2>
+    <h2>Apache Artemis</h2>
 
     <p>
-      Artemis speaks AMQP 1.0 natively on port 5672. Topology is declared in <code>broker.xml</code>.
-      The library detects Artemis at the AMQP handshake and uses bare names — no config needed.
+      Artemis (formerly ActiveMQ Artemis, now an Apache project of its own) speaks AMQP 1.0 natively on
+      port 5672. The library detects it at the AMQP handshake and uses bare names — no config needed.
+      Its images are published as <code>apache/artemis</code>; the integration suite pins
+      <code>apache/artemis:2.57.0-alpine</code>.
     </p>
 
-    <h3>broker.xml — addresses, queues, dead-letter</h3>
+    <h3>Where the configuration goes — <code>broker.properties</code> via <code>etc-override/</code></h3>
 
-    <app-code lang="text">&lt;configuration&gt;
-  &lt;core&gt;
-    &lt;!-- Work queues (point-to-point = anycast) --&gt;
-    &lt;addresses&gt;
-      &lt;address name="orders.created"&gt;
-        &lt;anycast&gt;
-          &lt;queue name="orders.created"&gt;
-            &lt;durable&gt;true&lt;/durable&gt;
-          &lt;/queue&gt;
-        &lt;/anycast&gt;
-      &lt;/address&gt;
+    <p>
+      On first boot the image's entrypoint runs <code>artemis create</code>, which generates the whole
+      instance (<code>broker.xml</code> included), then copies every file of
+      <code>/var/lib/artemis-instance/etc-override/</code> into its <code>etc/</code>. Artemis reads
+      <code>etc/broker.properties</code> after <code>broker.xml</code> and applies each key on top of it.
+      So a <code>broker.properties</code> dropped in <code>etc-override/</code> <strong>adds</strong> to
+      the generated configuration instead of replacing it. Mounting a whole <code>broker.xml</code>
+      under <code>etc/</code> instead makes the entrypoint believe the instance already exists — it then
+      skips <code>artemis create</code> and the broker never starts.
+    </p>
 
-      &lt;address name="orders.shipped"&gt;
-        &lt;anycast&gt;
-          &lt;queue name="orders.shipped"&gt;&lt;durable&gt;true&lt;/durable&gt;&lt;/queue&gt;
-        &lt;/anycast&gt;
-      &lt;/address&gt;
+    <app-code lang="text">artemis:
+  image: apache/artemis:2.57.0-alpine
+  environment:
+    ARTEMIS_USER: artemis
+    ARTEMIS_PASSWORD: artemis
+    ANONYMOUS_LOGIN: "false"
+  volumes:
+    - ./artemis:/var/lib/artemis-instance/etc-override:ro   # broker.properties (+ login.config for TLS)
+  healthcheck:
+    test: ["CMD-SHELL", "wget -qO- http://localhost:8161/console/ >/dev/null 2>&1 || exit 1"]</app-code>
 
-      &lt;address name="payments.process"&gt;
-        &lt;anycast&gt;
-          &lt;queue name="payments.process"&gt;&lt;durable&gt;true&lt;/durable&gt;&lt;/queue&gt;
-        &lt;/anycast&gt;
-      &lt;/address&gt;
+    <h3>broker.properties — what the integration suite runs</h3>
 
-      &lt;!-- DLQ --&gt;
-      &lt;address name="my-service.dlq"&gt;
-        &lt;anycast&gt;
-          &lt;queue name="my-service.dlq"&gt;&lt;durable&gt;true&lt;/durable&gt;&lt;/queue&gt;
-        &lt;/anycast&gt;
-      &lt;/address&gt;
+    <p>
+      This is the topology of <code>integration/artemis/broker.properties</code>, every scenario of the
+      Artemis integration spec passes against it. Keys holding a dot are quoted.
+    </p>
 
-      &lt;!-- Broadcast topic (multicast = pub/sub) --&gt;
-      &lt;address name="changes.bulletin"&gt;
-        &lt;multicast/&gt;
-      &lt;/address&gt;
-    &lt;/addresses&gt;
+    <app-code lang="text"># Work queues (point-to-point = anycast): one address, one queue of the same name
+addressConfigurations."orders.created".routingTypes=ANYCAST
+addressConfigurations."orders.created".queueConfigs."orders.created".routingType=ANYCAST
+addressConfigurations."my-service.dlq".routingTypes=ANYCAST
+addressConfigurations."my-service.dlq".queueConfigs."my-service.dlq".routingType=ANYCAST
 
-    &lt;!-- Dead-letter routing --&gt;
-    &lt;address-settings&gt;
-      &lt;address-setting match="orders.#"&gt;
-        &lt;dead-letter-address&gt;my-service.dlq&lt;/dead-letter-address&gt;
-        &lt;max-delivery-attempts&gt;5&lt;/max-delivery-attempts&gt;
-      &lt;/address-setting&gt;
-      &lt;address-setting match="payments.#"&gt;
-        &lt;dead-letter-address&gt;my-service.dlq&lt;/dead-letter-address&gt;
-        &lt;max-delivery-attempts&gt;5&lt;/max-delivery-attempts&gt;
-      &lt;/address-setting&gt;
-    &lt;/address-settings&gt;
-  &lt;/core&gt;
-&lt;/configuration&gt;</app-code>
+# Broadcast (multicast = pub/sub): no queue declared — every receiver that
+# attaches gets a subscription queue of its own, so every subscriber sees
+# every message. @Subscribe addresses, durable subscriptions...
+addressConfigurations."changes.bulletin".routingTypes=MULTICAST
+# ...and the reply address of send(): multicast too, so that every instance
+# of a service sees every reply and keeps its own by correlation prefix.
+addressConfigurations."my-service.replies".routingTypes=MULTICAST
+
+# Dead letters: max-delivery-attempts ABOVE the consumer's maxDelivery, so
+# that the library's reject() dead-letters, not the broker giving up first.
+addressSettings."orders.created".deadLetterAddress=my-service.dlq
+addressSettings."orders.created".maxDeliveryAttempts=5
+
+# No auto-creation: a typo in an address fails the link attach (amqp:not-found)
+# instead of creating a queue nobody reads. Subscription queues on multicast
+# addresses are still created per subscriber.
+addressSettings.#.autoCreateQueues=false
+addressSettings.#.autoCreateAddresses=false</app-code>
+
+    <p>The same topology, for a <code>broker.xml</code> you manage yourself:</p>
+
+    <app-code lang="text">&lt;addresses&gt;
+  &lt;address name="orders.created"&gt;
+    &lt;anycast&gt;&lt;queue name="orders.created"&gt;&lt;durable&gt;true&lt;/durable&gt;&lt;/queue&gt;&lt;/anycast&gt;
+  &lt;/address&gt;
+  &lt;address name="my-service.dlq"&gt;
+    &lt;anycast&gt;&lt;queue name="my-service.dlq"&gt;&lt;durable&gt;true&lt;/durable&gt;&lt;/queue&gt;&lt;/anycast&gt;
+  &lt;/address&gt;
+  &lt;address name="changes.bulletin"&gt;&lt;multicast/&gt;&lt;/address&gt;
+  &lt;address name="my-service.replies"&gt;&lt;multicast/&gt;&lt;/address&gt;
+&lt;/addresses&gt;
+&lt;address-settings&gt;
+  &lt;address-setting match="orders.created"&gt;
+    &lt;dead-letter-address&gt;my-service.dlq&lt;/dead-letter-address&gt;
+    &lt;max-delivery-attempts&gt;5&lt;/max-delivery-attempts&gt;
+  &lt;/address-setting&gt;
+  &lt;address-setting match="#"&gt;
+    &lt;auto-create-queues&gt;false&lt;/auto-create-queues&gt;
+    &lt;auto-create-addresses&gt;false&lt;/auto-create-addresses&gt;
+  &lt;/address-setting&gt;
+&lt;/address-settings&gt;</app-code>
+
+    <h3>TLS and SASL EXTERNAL</h3>
+
+    <p>
+      Acceptors are broker properties too. The suite runs two: TLS with SASL PLAIN, and TLS with a
+      mandatory client certificate authenticated by SASL EXTERNAL. Artemis reads PEM files directly
+      (<code>keyStoreType=PEM</code>), so no Java key store is needed.
+    </p>
+
+    <app-code lang="text">acceptorConfigurations.amqps.factoryClassName=org.apache.activemq.artemis.core.remoting.impl.netty.NettyAcceptorFactory
+acceptorConfigurations.amqps.params.host=0.0.0.0
+acceptorConfigurations.amqps.params.port=5671
+acceptorConfigurations.amqps.params.protocols=AMQP
+acceptorConfigurations.amqps.params.sslEnabled=true
+acceptorConfigurations.amqps.params.keyStoreType=PEM
+acceptorConfigurations.amqps.params.keyStorePath=/var/lib/artemis-instance/tls/server.pem   # key + chain
+
+acceptorConfigurations.amqpsext.factoryClassName=org.apache.activemq.artemis.core.remoting.impl.netty.NettyAcceptorFactory
+acceptorConfigurations.amqpsext.params.host=0.0.0.0
+acceptorConfigurations.amqpsext.params.port=5673
+acceptorConfigurations.amqpsext.params.protocols=AMQP
+acceptorConfigurations.amqpsext.params.sslEnabled=true
+acceptorConfigurations.amqpsext.params.keyStoreType=PEM
+acceptorConfigurations.amqpsext.params.keyStorePath=/var/lib/artemis-instance/tls/server.pem
+acceptorConfigurations.amqpsext.params.trustStoreType=PEM
+acceptorConfigurations.amqpsext.params.trustStorePath=/var/lib/artemis-instance/tls/ca.crt
+acceptorConfigurations.amqpsext.params.needClientAuth=true
+acceptorConfigurations.amqpsext.params.saslMechanisms=EXTERNAL
+acceptorConfigurations.amqpsext.params.securityDomain=cert</app-code>
+
+    <p>
+      The <code>cert</code> security domain maps the certificate's subject to a user. JAAS reads a single
+      file, so it goes in a <code>login.config</code> placed in <code>etc-override/</code> next to the
+      domain the image generates — see <code>integration/artemis/login.config</code>,
+      <code>cert-users.properties</code> (<code>integ-client=CN=integ-client</code>) and
+      <code>cert-roles.properties</code>.
+    </p>
 
     <h3>Key differences from RabbitMQ</h3>
 
     <ul>
-      <li><strong>No streams.</strong> Artemis broadcast is achieved via <code>multicast</code>
-        addresses. Each receiver creates its own auto-deleted subscription queue on attach (handled
-        transparently by the broker — the library opens the receiver as usual).</li>
-      <li><strong>Reply queue.</strong> Use a regular (anycast) durable queue rather than a stream.
-        Filter by <code>correlation_id</code> on the consumer side works the same way — but only one
-        instance will receive each reply (no broadcast). For multi-instance services, declare one reply
-        queue per instance and pass the right <code>replyStreamAddress</code> per process, OR use a
-        multicast address with one subscription per instance.</li>
+      <li><strong>No streams.</strong> Broadcast is a <code>multicast</code> address: each receiver gets
+        its own subscription queue on attach (handled by the broker — the library opens the receiver as
+        usual).</li>
+      <li><strong>Reply address.</strong> Multicast as well, which gives <code>send()</code> the same
+        property as a RabbitMQ stream: every instance sees every reply and keeps its own. An
+        <code>anycast</code> queue would hand each reply to one instance only, and a reply landing on the
+        wrong one is dropped while its caller times out.</li>
+      <li><strong>Durable subscriptions.</strong> <code>&#64;Subscribe(addr, &#123; durable: 'name' &#125;)</code>
+        on a multicast address: Artemis keeps the subscription queue — and keeps filling it — while every
+        instance is away.</li>
+      <li><strong>Selectors.</strong> <code>&#64;Subscribe(addr, &#123; selector: "region = 'eu'" &#125;)</code>
+        is sent as a JMS selector, which Artemis applies on the subscription queue.</li>
       <li><strong>Bare addresses.</strong> No prefix needed — the library detects Artemis and skips
         the <code>/queues/</code> prefix automatically.</li>
       <li><strong>DLQ semantics.</strong> Artemis tracks delivery attempts itself
-        (<code>max-delivery-attempts</code> on the address-setting). Coordinate this with
-        <code>maxDelivery</code> in the consumer options — typically set Artemis to a higher value so
-        the library's retry policy wins.</li>
+        (<code>max-delivery-attempts</code>). Keep it above the consumer's <code>maxDelivery</code>, so
+        that the library's retry policy decides.</li>
     </ul>
 
     <h2>Apache Qpid Broker-J</h2>
 
     <p>
-      Qpid Broker-J speaks AMQP 1.0 natively. Topology lives in
-      <code>config.json</code> (or the web console at port 8080 for browse/declare).
-      It supports queues and exchanges very similar to RabbitMQ classic queues but lacks streams.
-      The library detects Qpid and uses bare names automatically.
+      Qpid Broker-J speaks AMQP 1.0 natively. Topology lives in the virtual host's
+      <code>config.json</code> (or the web console at port 8080 for browse/declare) and nothing is
+      created on demand. The library detects Qpid and uses bare names automatically.
     </p>
 
     <p>
-      For <code>&#64;Subscribe</code>-style broadcast and the reply destination, fall back to
-      either a per-instance queue + topic exchange binding pattern, or use Apache Pulsar / RabbitMQ if
-      stream semantics matter. Qpid is a good fit for pure work-queue workloads.
+      Qpid has no stream queue, but a receiver attaching to an <strong>exchange</strong> gets a queue of
+      its own bound to it. Declare <code>&#64;Subscribe</code> addresses and the reply address as
+      <code>fanout</code> exchanges: fan-out, multi-instance <code>send()</code>, durable subscriptions
+      and selectors then work as on Artemis — all verified by the integration suite
+      (<code>integration/qpid/default.json</code>).
+    </p>
+
+    <app-code lang="json">&#123;
+  "queues": [
+    &#123; "name": "orders.created", "type": "standard", "durable": true,
+      "alternateBinding": &#123; "destination": "my-service.dlq" &#125;, "maximumDeliveryAttempts": 3 &#125;,
+    &#123; "name": "my-service.dlq", "type": "standard", "durable": true &#125;
+  ],
+  "exchanges": [
+    &#123; "name": "changes.bulletin", "type": "fanout", "durable": true &#125;,
+    &#123; "name": "my-service.replies", "type": "fanout", "durable": true &#125;
+  ]
+&#125;</app-code>
+
+    <p>
+      Dead letters on Qpid: it answers a <code>rejected</code> outcome by redelivering the message, so
+      it is the queue's own <code>maximumDeliveryAttempts</code> — set to the consumer's
+      <code>maxDelivery</code> — that routes it to the alternate binding.
     </p>
 
     <h2>Topology verification at boot — optional pattern</h2>
@@ -401,8 +488,8 @@ volumes:
     <p>What goes into each manifest:</p>
     <ul>
       <li>One queue per <code>&#64;Consume(addr)</code> (quorum on RabbitMQ, anycast on Artemis, …)</li>
-      <li>One stream / topic per <code>&#64;Subscribe(addr)</code> (stream on RabbitMQ, multicast on Artemis, …)</li>
-      <li>The <code>replyStreamAddress</code> if declared (used by <code>send()</code>)</li>
+      <li>One stream / topic per <code>&#64;Subscribe(addr)</code> (stream on RabbitMQ, multicast on Artemis, fanout exchange on Qpid)</li>
+      <li>The <code>replyStreamAddress</code> if declared (used by <code>send()</code>) — a broadcast destination too: stream, multicast address, fanout exchange</li>
       <li>The <code>defaultDlqAddress</code> and the DLX wiring if any consumer uses <code>dlq: true</code></li>
     </ul>
 

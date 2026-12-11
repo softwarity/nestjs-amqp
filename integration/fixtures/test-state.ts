@@ -9,6 +9,17 @@ import { Subject } from 'rxjs';
 export const received = {
   simple: new Subject<unknown>(),
   topic: new Subject<unknown>(),
+  /** A second subscriber on the same broadcast address — fan-out means both
+   *  get every message. */
+  topicB: new Subject<unknown>(),
+  /** The subscriber with a selector: only `color = 'red'` should reach it. */
+  filtered: new Subject<unknown>(),
+  large: new Subject<unknown>(),
+  /** Messages consumed over TLS (PLAIN or EXTERNAL). */
+  tls: new Subject<unknown>(),
+  /** Messages reaching the durable subscriber (or, on RabbitMQ, the queue
+   *  that plays its part). */
+  durable: new Subject<unknown>(),
   retry: new Subject<{ body: unknown; attempt: number }>(),
   dlq: new Subject<{ body: unknown; attempt: number }>(),
   dlqHolding: new Subject<unknown>(),

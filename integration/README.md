@@ -1,10 +1,11 @@
 # Integration tests
 
-End-to-end tests that exercise the library against **real broker containers** (RabbitMQ 4.x, ActiveMQ Artemis). Run separately from the unit suite to keep `npm test` fast and Docker-free.
+End-to-end tests that exercise the library against **real broker containers** — RabbitMQ 4.x, Apache Artemis, Apache Qpid Broker-J. Run separately from the unit suite to keep `npm test` fast and Docker-free.
 
 ## Prerequisites
 
 - Docker + Compose v2 (`docker compose ...`)
+- `openssl`, for the test PKI (generated, never committed)
 - The library deps (`npm ci` at the repo root)
 
 ## Ports used (host side)
@@ -12,12 +13,13 @@ End-to-end tests that exercise the library against **real broker containers** (R
 To avoid conflicting with a local broker on the standard ports, the compose
 file maps the test brokers to non-default host ports:
 
-| Broker | Host port | Container port | Mgmt UI |
-|---|---|---|---|
-| RabbitMQ | `5674` | 5672 | http://localhost:15674 |
-| Artemis  | `5675` | 5672 | http://localhost:8161 |
+| Broker | AMQP | AMQP over TLS (PLAIN) | AMQP over TLS (client cert + EXTERNAL) | Mgmt UI |
+|---|---|---|---|---|
+| RabbitMQ | `5674` | `5684` | `5684` (same listener) | http://localhost:15674 |
+| Artemis  | `5675` | `5685` | `5695` | http://localhost:8161 |
+| Qpid     | `5676` | `5686` | `5696` | http://localhost:8163 |
 
-Override per-spec via `AMQP_RABBITMQ_URL` / `AMQP_ARTEMIS_URL` env vars.
+Override per-spec via the `AMQP_<BROKER>_URL`, `AMQP_<BROKER>_TLS_URL` and `AMQP_<BROKER>_EXTERNAL_URL` env vars (`<BROKER>` = `RABBITMQ`, `ARTEMIS`, `QPID`).
 
 ## One-shot run
 
@@ -25,41 +27,55 @@ Override per-spec via `AMQP_RABBITMQ_URL` / `AMQP_ARTEMIS_URL` env vars.
 npm run test:integration
 ```
 
-Jest spawns Docker via the `globalSetup`/`globalTeardown` hooks. The containers are torn down even if tests fail.
+Jest generates the test PKI, then spawns Docker via the `globalSetup`/`globalTeardown` hooks. The containers are torn down even if tests fail.
 
 ## Iterating on a single spec
 
 To skip the docker compose lifecycle (e.g. when iterating in your IDE):
 
 ```bash
-# In a separate shell, start the brokers manually:
+# In a separate shell, generate the PKI and start the brokers manually:
+integration/tls/generate.sh
 docker compose -f integration/docker-compose.yml up -d --wait
 
 # Run jest with the lifecycle disabled:
-SKIP_BROKER_SETUP=1 KEEP_BROKERS=1 npm run test:integration -- integration/specs/rabbitmq.spec.ts
+SKIP_BROKER_SETUP=1 KEEP_BROKERS=1 npm run test:integration -- integration/specs/artemis.spec.ts
 ```
 
 ## What's covered
 
-Each broker spec runs the same 7 scenarios:
+Each broker spec runs the same 18 scenarios:
 
 1. `emit` + `@Consume` round-trip
-2. `send` + return value (request/reply via the shared reply stream)
-3. `@Subscribe` topic broadcast (stream / multicast)
+2. `send` + return value (request/reply via the shared reply destination)
+3. `@Subscribe` fan-out — two subscribers, both get the message
 4. Retry on throw — succeeds on a later attempt (`maxDelivery > 1`)
-5. DLQ on permanent failure — message routed to the broker DLQ
+4b. Retry exhausted — exactly `maxDelivery` attempts, then nothing
+5. DLQ on permanent failure — message routed to the broker DLQ after exactly `maxDelivery` attempts
 6. Body codec — `Date` round-trip
 7. `AmqpDestinations` runtime lookup
+8. `emitConfirmed` — accepted, and the consumer gets it
+9. / 10. Trace context across the broker, and a missing destination surfacing as `unsent`
+11. `send()` across two instances — every reply reaches the instance that asked
+12. Durable subscription — what is published while the subscriber is away is delivered when it returns
+13. Selector — the subscriber only gets the messages its application properties match
+14. Large message — 4 MiB round-trip, intact
+15. TLS — `amqps://` with the test CA, SASL PLAIN
+16. SASL EXTERNAL — the client certificate is the identity; 16b, a certificate the CA did not sign gets no connection
 
-A separate `multi-broker.spec.ts` boots both brokers in one process and verifies cross-broker isolation, brand detection, and the strict broker-name requirement.
+Scenarios 11 to 16b are written once, in `fixtures/external-scenarios.ts`, and run against every broker.
+
+A separate `multi-broker.spec.ts` boots RabbitMQ and Artemis in one process and verifies cross-broker isolation, brand detection, and the strict broker-name requirement.
 
 ## Topology
 
-- **RabbitMQ** — full `rabbitmq/definitions.json` loaded at boot by the management plugin (queues, DLX, bindings, the lot).
-- **Artemis** — runs with the image's default `broker.xml` (auto-create-queues enabled). Mounting a custom `broker.xml` short-circuits the image's `artemis create` init step, so we accept the defaults and skip the two scenarios that need explicit topology (broadcast multicast, DLQ via DLX). Those are fully covered by the RabbitMQ spec.
+- **RabbitMQ** — `rabbitmq/definitions.json` loaded at boot by the management plugin (queues, streams, DLX, bindings, the certificate user). `rabbitmq.conf` adds the TLS listener and SASL EXTERNAL (plugin `rabbitmq_auth_mechanism_ssl`, enabled in `enabled_plugins`).
+- **Artemis** — `artemis/broker.properties`, dropped into the image's `etc-override/` folder: the entrypoint copies it into the instance right after its first-boot `artemis create`, and Artemis applies it on top of the generated `broker.xml`. Anycast queues, multicast addresses for broadcast and replies, a dead-letter address, auto-creation off, two TLS acceptors. `login.config` + `cert-*.properties` add the JAAS domain of the EXTERNAL acceptor. (Mounting a whole `broker.xml` instead makes the entrypoint skip the instance creation.)
+- **Qpid** — `qpid/config.json` (ports, TLS key/trust stores, the External authentication provider) and `qpid/default.json` (queues, and fanout exchanges for every broadcast destination), copied by the image from `work-override/`. Qpid creates nothing on its own.
+- **TLS** — `tls/generate.sh` writes a test CA, a server certificate, a client certificate (`CN=integ-client`) and a self-signed "rogue" one to `tls/generated/` (git-ignored). Idempotent; re-generated when the server certificate is about to expire.
 
 We don't dogfood `emitTopologyManifest` here — keeping the test orchestration independent of the feature under test.
 
 ## CI
 
-The `.github/workflows/main.yml` workflow runs `npm run test:integration` on every PR. Total runtime including container boot: ~1–2 min on `ubuntu-latest`.
+One workflow per broker (`.github/workflows/integration-{rabbitmq,artemis,qpid,multi-broker}.yml`) runs on every push: it generates the PKI, starts the containers, then runs the spec with the lifecycle disabled.

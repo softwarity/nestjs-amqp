@@ -17,6 +17,16 @@ declare module 'rhea' {
     reconnect_limit?: number; // -1 = infinite
     initial_reconnect_delay?: number;
     max_reconnect_delay?: number;
+    /** With `transport: 'tls'`, rhea hands the whole options object to
+     *  `tls.connect()`: these are Node's TLS options. */
+    ca?: string | Buffer | ReadonlyArray<string | Buffer>;
+    cert?: string | Buffer;
+    key?: string | Buffer;
+    passphrase?: string;
+    servername?: string;
+    rejectUnauthorized?: boolean;
+    /** Offer SASL EXTERNAL — only when the socket is TLS and `cert` is set. */
+    enable_sasl_external?: boolean;
   }
 
   export interface Source {
@@ -28,6 +38,9 @@ declare module 'rhea' {
      *  symbol. We use it for `rabbitmq:stream-offset-spec` to position the
      *  consumer on a stream queue. */
     filter?: Record<string, unknown>;
+    /** Source capabilities (symbols) — `topic` and `shared` for a shared
+     *  durable subscription, in the AMQP JMS mapping's vocabulary. */
+    capabilities?: string[];
   }
 
   export interface Target {
@@ -133,6 +146,9 @@ declare module 'rhea' {
 
   export interface Receiver extends EventEmitter {
     source: { address?: string; dynamic?: boolean };
+    /** The peer's attach frame, once it arrived: its `source.filter` is the
+     *  filter set the broker actually applies. */
+    readonly remote?: { attach?: { source?: { filter?: Record<string, unknown> | null } | null } };
     target: { address?: string };
     add_credit(n: number): void;
     set_credit_window(n: number): void;
@@ -157,6 +173,8 @@ declare module 'rhea' {
   export interface Connection extends EventEmitter {
     open_receiver(options?: ReceiverOptions | string): Receiver;
     open_sender(options?: SenderOptions | string): Sender;
+    /** `false` stops rhea scheduling reconnect attempts. */
+    set_reconnect(reconnect: boolean | number): void;
     close(): void;
     is_open(): boolean;
     is_closed(): boolean;
@@ -167,8 +185,16 @@ declare module 'rhea' {
     id: string;
   }
 
+  interface RheaTypes {
+    /** An AMQP described type — what a filter-set entry must be. A plain
+     *  `{ descriptor, value }` object is encoded as a map instead, which
+     *  brokers drop (RabbitMQ) or reject with a decode error (Qpid). */
+    wrap_described(value: unknown, descriptor: string | number): unknown;
+  }
+
   interface RheaContainer extends Container {
     create_container(options?: { id?: string }): Container;
+    readonly types: RheaTypes;
   }
   const rhea: RheaContainer;
   export = rhea;

@@ -1,5 +1,5 @@
 {
-  "_comment": "Integration topology for @softwarity/nestjs-amqp. Mounted into the image's work-override/ folder, which its entrypoint copies over the default instance on first boot. Based on the image default config.json, with the queues declared up front: Qpid Broker-J has no auto-creation.",
+  "_comment": "Integration topology for @softwarity/nestjs-amqp. Mounted into the image's work-override/ folder, which its entrypoint copies over the default instance on first boot. Based on the image default config.json, with the queues declared up front: Qpid Broker-J has no auto-creation. TLS: port 5671 serves SASL PLAIN over TLS, port 5673 demands a client certificate signed by the test CA and authenticates it with SASL EXTERNAL (the user is the certificate's CN).",
   "name": "${broker.name}",
   "modelVersion": "9.1",
   "authenticationproviders": [
@@ -14,6 +14,11 @@
           "password": "${QPID_ADMIN_PASSWORD}"
         }
       ]
+    },
+    {
+      "name": "external",
+      "type": "External",
+      "useFullDN": false
     }
   ],
   "brokerloggers": [
@@ -64,6 +69,56 @@
       ]
     },
     {
+      "name": "AMQPS",
+      "port": "5671",
+      "transports": [
+        "SSL"
+      ],
+      "keyStore": "tls",
+      "authenticationProvider": "plain",
+      "virtualhostaliases": [
+        {
+          "name": "defaultAlias",
+          "type": "defaultAlias"
+        },
+        {
+          "name": "hostnameAlias",
+          "type": "hostnameAlias"
+        },
+        {
+          "name": "nameAlias",
+          "type": "nameAlias"
+        }
+      ]
+    },
+    {
+      "name": "AMQPS-EXTERNAL",
+      "port": "5673",
+      "transports": [
+        "SSL"
+      ],
+      "keyStore": "tls",
+      "trustStores": [
+        "test-ca"
+      ],
+      "needClientAuth": true,
+      "authenticationProvider": "external",
+      "virtualhostaliases": [
+        {
+          "name": "defaultAlias",
+          "type": "defaultAlias"
+        },
+        {
+          "name": "hostnameAlias",
+          "type": "hostnameAlias"
+        },
+        {
+          "name": "nameAlias",
+          "type": "nameAlias"
+        }
+      ]
+    },
+    {
       "name": "HTTP",
       "port": "${qpid.http_port}",
       "authenticationProvider": "plain",
@@ -85,6 +140,22 @@
       },
       "storePath": "/qpid-broker-j/work",
       "virtualHostInitialConfiguration": "{\"type\": \"Memory\", \"queues\": [{\"name\": \"integ.simple\", \"type\": \"standard\"}, {\"name\": \"integ.request-reply\", \"type\": \"standard\"}, {\"name\": \"integ.broadcast\", \"type\": \"standard\"}, {\"name\": \"integ.retry\", \"type\": \"standard\"}, {\"name\": \"integ.dlq-test\", \"type\": \"standard\"}, {\"name\": \"integ.dlq-holding\", \"type\": \"standard\"}, {\"name\": \"integ.replies\", \"type\": \"standard\"}, {\"name\": \"integ.codec\", \"type\": \"standard\"}, {\"name\": \"integ.simple-locator\", \"type\": \"standard\"}]}"
+    }
+  ],
+  "keystores": [
+    {
+      "name": "tls",
+      "type": "NonJavaKeyStore",
+      "privateKeyUrl": "/qpid-broker-j/tls/server.key",
+      "certificateUrl": "/qpid-broker-j/tls/server.crt",
+      "intermediateCertificateUrl": "/qpid-broker-j/tls/ca.crt"
+    }
+  ],
+  "truststores": [
+    {
+      "name": "test-ca",
+      "type": "NonJavaTrustStore",
+      "certificatesUrl": "/qpid-broker-j/tls/ca.crt"
     }
   ]
 }
