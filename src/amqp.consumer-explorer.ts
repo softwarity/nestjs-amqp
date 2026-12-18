@@ -3,7 +3,8 @@ import { DiscoveryService, MetadataScanner } from '@nestjs/core';
 import { isObservable, Subscription } from 'rxjs';
 import type { Delivery } from 'rhea';
 import { AMQP_PARAMS_METADATA, type AmqpContext, type AmqpSettler } from './amqp.param-decorators';
-import type { AmqpParamMeta, ConsumerMetadata, IncomingMessage, RetryPolicy } from './amqp.types';
+import type { AmqpBodyFormat, AmqpParamMeta, ConsumerMetadata, IncomingMessage, RetryPolicy } from './amqp.types';
+import { describeFilters } from './link-filters';
 import type { BrokerBrand, BrokerConnection } from './broker-connection';
 import { BrokerRegistry } from './broker-registry';
 import { AMQP_CONSUMER_METADATA } from './consumers.decorator';
@@ -162,6 +163,7 @@ export class AmqpConsumerExplorer implements OnModuleInit, OnModuleDestroy {
         creditWindow: meta.options.maxWindow,
         streamOffset: meta.options.streamOffset,
         selector: meta.options.selector,
+        filter: meta.options.filter,
         durable: meta.options.durable,
       })
       .subscribe({
@@ -261,10 +263,13 @@ export class AmqpConsumerExplorer implements OnModuleInit, OnModuleDestroy {
     // explicitly: they fire on a later tick, where the ambient context is gone.
     withSpan(span, parent, () => {
       const ctx = buildContext(meta.address, incoming, broker);
-      const args = params.map((p) => resolveArg(p, incoming, ctx, broker));
 
       let result: unknown;
       try {
+        // Inside the try: a body that cannot be read the way the handler asked
+        // (text asked of a map, a codec that throws) is a failed message — the
+        // error policy settles it — not an exception thrown at rhea.
+        const args = params.map((p) => resolveArg(p, incoming, ctx, broker, meta.options.format));
         result = method.apply(instance, args);
       } catch (err) {
         this.logger.warn(`handler '${meta.address}' threw: ${describe(err)}`);
@@ -314,10 +319,11 @@ function resolveArg(
   incoming: IncomingMessage,
   ctx: AmqpContext,
   broker: BrokerConnection,
+  format: AmqpBodyFormat | undefined,
 ): unknown {
   switch (meta.kind) {
     case 'BODY':
-      return broker.decodeBody(incoming.message.body);
+      return broker.decodeBody(incoming.message.body, meta.format ?? format);
     case 'ADDRESS':
       return ctx.address;
     case 'DELIVERY_COUNT':
@@ -444,6 +450,9 @@ function describeSubscription(meta: ConsumerMetadata): string {
   const parts: string[] = [];
   if (meta.options.durable !== undefined) parts.push(`durable '${meta.options.durable}'`);
   if (meta.options.selector !== undefined) parts.push(`selector "${meta.options.selector}"`);
+  const filters = describeFilters(meta.options.filter);
+  if (filters.length > 0) parts.push(`filter ${filters.join(' + ')}`);
+  if (meta.options.format !== undefined && meta.options.format !== 'json') parts.push(`format ${meta.options.format}`);
   return parts.length > 0 ? ` (${parts.join(', ')})` : '';
 }
 

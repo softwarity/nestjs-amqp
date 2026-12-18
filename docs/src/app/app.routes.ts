@@ -47,6 +47,14 @@ export const routes: Routes = [
     loadComponent: () => import('./pages/serialization.component').then((m) => m.SerializationComponent),
   },
   {
+    path: 'raw-bodies',
+    loadComponent: () => import('./pages/raw-bodies.component').then((m) => m.RawBodiesComponent),
+  },
+  {
+    path: 'filters',
+    loadComponent: () => import('./pages/filters.component').then((m) => m.FiltersComponent),
+  },
+  {
     path: 'dlq-browser',
     loadComponent: () => import('./pages/dlq-browser.component').then((m) => m.DlqBrowserComponent),
   },

@@ -189,6 +189,34 @@
       "arguments": {
         "x-queue-type": "quorum"
       }
+    },
+    {
+      "name": "integ.raw-text",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "integ.raw-binary",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "integ.filters",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "stream",
+        "x-max-age": "10m"
+      }
     }
   ],
   "bindings": [

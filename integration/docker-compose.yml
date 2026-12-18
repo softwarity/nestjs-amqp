@@ -98,3 +98,17 @@ services:
       timeout: 5s
       retries: 30
       start_period: 20s
+
+  kalahari:
+    # Kalahari (softwarity/kalahari) publishes no public image: build one from
+    # its repository (`docker build -t kalahari .`) and name it here. Behind a
+    # profile, so `docker compose up` (and the CI) leave it out:
+    #   KALAHARI_IMAGE=kalahari docker compose --profile kalahari up -d --wait kalahari
+    profiles: ["kalahari"]
+    image: ${KALAHARI_IMAGE:-kalahari}
+    container_name: nestjs-amqp-integ-kalahari
+    ports:
+      - "5677:5672"   # AMQP
+    volumes:
+      # Read in place of the image's default configuration.
+      - ./kalahari/kalahari.toml:/etc/kalahari/kalahari.toml:ro

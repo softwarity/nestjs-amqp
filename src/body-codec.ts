@@ -36,6 +36,8 @@
  * preserved by the default codec — provide a custom codec if needed.
  */
 
+import { dataSectionBytes } from './body-format';
+
 const DATE_MARKER = '$date';
 const OID_MARKER = '$oid';
 
@@ -83,7 +85,9 @@ export interface AmqpBodyCodec {
    *  (typically a UTF-8 string). */
   encode(value: unknown): unknown;
   /** Decode an incoming `message.body` (rhea passes string | Buffer | already-
-   *  decoded object). Should be a pure function — no side effects. */
+   *  decoded object, or a section object for `data` / `amqp-sequence`
+   *  sections). Should be a pure function — no side effects. Only used for
+   *  the `'json'` body format: `'text'` and `'binary'` bypass the codec. */
   decode(body: unknown): unknown;
 }
 
@@ -100,6 +104,11 @@ export class JsonBodyCodec implements AmqpBodyCodec {
     if (body === null || body === undefined) return body;
     if (typeof body === 'string') return this.restore(safeJsonParse(body));
     if (Buffer.isBuffer(body)) return this.restore(safeJsonParse(body.toString('utf-8')));
+    // JSON in `data` sections — how most clients outside JMS send it (Go,
+    // .NET, Python, a broker's console). rhea hands those over as a section
+    // object, which reached the handler as such until 1.4.
+    const bytes = dataSectionBytes(body);
+    if (bytes) return this.restore(safeJsonParse(bytes.toString('utf-8')));
     return body;
   }
 

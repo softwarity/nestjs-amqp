@@ -33,6 +33,8 @@ export class AppComponent {
     { path: '/multi-broker', label: 'Multi-broker', icon: 'hub' },
     { path: '/parameter-decorators', label: 'Parameter decorators', icon: 'tune' },
     { path: '/serialization', label: 'Serialization', icon: 'data_object' },
+    { path: '/raw-bodies', label: 'Raw bodies — text, XML, bytes', icon: 'description' },
+    { path: '/filters', label: 'Selectors & filters', icon: 'filter_alt' },
     { path: '/dlq-browser', label: 'DLQ browser', icon: 'manage_search' },
     { path: '/broker-support', label: 'Broker support', icon: 'checklist' },
     { path: '/broker-topology', label: 'Broker topology', icon: 'lan' },

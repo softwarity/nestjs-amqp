@@ -31,6 +31,7 @@ export {
 export {
   AmqpError,
   AmqpConnectionError,
+  AmqpFilterError,
   AmqpHandlerError,
   AmqpPublishError,
   AmqpTimeoutError,
@@ -54,6 +55,12 @@ export {
 } from './admin/dlq.dto';
 
 export type {
+  AmqpBodyFormat,
+  AmqpBodyOptions,
+  AmqpDestinationOptions,
+  AmqpFilters,
+  AmqpFilterValue,
+  AmqpPropertiesFilter,
   AmqpParamKind,
   AmqpParamMeta,
   ConsumeOptions,

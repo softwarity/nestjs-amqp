@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { defer, Observable, Subject, type Subscription, throwError } from 'rxjs';
 import { finalize, switchMap, take, tap, timeout } from 'rxjs/operators';
 import { AmqpConnectionError, AmqpPublishError, AmqpTimeoutError } from './amqp.errors';
-import type { EmitConfirmedOptions, EmitOptions, IncomingMessage, SendOptions } from './amqp.types';
+import type { AmqpBodyOptions, EmitConfirmedOptions, EmitOptions, IncomingMessage, SendOptions } from './amqp.types';
+import type { MessageProperties } from 'rhea';
 import type { BrokerConnection } from './broker-connection';
 import {
   errorTypeOf,
@@ -89,6 +90,9 @@ export class BrokerPublisher {
     return this.broker.replyToAddress$.pipe(
       take(1),
       switchMap((replyAddr) => {
+        // Encoded first: a payload that does not fit its format errors the
+        // Observable here, before anything is registered or opened.
+        const body = this.broker.encodeBody(payload, opts.format);
         // Per-process prefix lets us filter our own replies out of the shared
         // reply stream — other instances see this id and ignore it.
         const correlationId = `${this.broker.replyPrefix}:${randomUUID()}`;
@@ -116,9 +120,9 @@ export class BrokerPublisher {
         this.pendingReplies.set(correlationId, { subject: subject as Subject<unknown>, span, close });
         withSpan(span, undefined, () =>
           this.broker.publish(address, {
-            body: this.broker.encodeBody(payload),
+            body,
             properties: {
-              ...opts.properties,
+              ...withContentType(opts, opts.properties),
               reply_to: replyAddr,
               correlation_id: correlationId,
             },
@@ -149,8 +153,8 @@ export class BrokerPublisher {
    *  outbox table, …). */
   emit(address: string, payload: unknown, opts: EmitOptions = {}): boolean {
     return this.broker.publish(address, {
-      body: this.broker.encodeBody(payload),
-      properties: opts.properties,
+      body: this.broker.encodeBody(payload, opts.format),
+      properties: withContentType(opts, opts.properties),
       application_properties: opts.applicationProperties,
     });
   }
@@ -177,8 +181,8 @@ export class BrokerPublisher {
     // throws errors the Observable instead of the call site.
     return defer(() =>
       this.broker.publishConfirmed(address, {
-        body: this.broker.encodeBody(payload),
-        properties: opts.properties,
+        body: this.broker.encodeBody(payload, opts.format),
+        properties: withContentType(opts, opts.properties),
         application_properties: opts.applicationProperties,
       }),
     ).pipe(
@@ -231,6 +235,13 @@ interface PendingReply {
   readonly subject: Subject<unknown>;
   readonly span: Span;
   readonly close: (errorType?: string, err?: unknown) => void;
+}
+
+/** `properties` with `content_type` set from the `contentType` shorthand —
+ *  unless `properties` names one itself, which wins. */
+function withContentType<P extends MessageProperties>(opts: AmqpBodyOptions, properties: P | undefined): P | undefined {
+  if (opts.contentType === undefined || properties?.content_type !== undefined) return properties;
+  return { ...properties, content_type: opts.contentType } as P;
 }
 
 function describeUnknown(err: unknown): string {

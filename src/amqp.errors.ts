@@ -13,6 +13,35 @@ export class AmqpConnectionError extends AmqpError {
   }
 }
 
+/**
+ * A consumer's filters — its `selector`, its `filter` — that the broker does
+ * not apply. The consumer is stopped instead of being fed messages it did not
+ * ask for:
+ *
+ *   - `'refused'` — the broker refused the link over them, with an AMQP
+ *     error (`amqp:invalid-field` for a syntax error or a wrong type);
+ *     `condition` and `description` carry the broker's words.
+ *   - `'not-applied'` — the broker attached the link but left a filter out
+ *     of its attach: it does not know it, and would deliver everything.
+ *     `filters` names the ones missing.
+ *   - `'unsupported'` — refused before asking: the broker is known not to
+ *     honour it there (a filter on a RabbitMQ queue that is not a stream).
+ *
+ * Extends `AmqpConnectionError`, which it was before it had a class of its own.
+ */
+export class AmqpFilterError extends AmqpConnectionError {
+  constructor(
+    readonly address: string,
+    readonly reason: 'refused' | 'not-applied' | 'unsupported',
+    message: string,
+    readonly filters: ReadonlyArray<string> = [],
+    readonly condition?: string,
+    readonly description?: string,
+  ) {
+    super(message);
+  }
+}
+
 /** A publisher's `send()` waited longer than `timeoutMs` for a reply. */
 export class AmqpTimeoutError extends AmqpError {
   constructor(

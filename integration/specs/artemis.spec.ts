@@ -16,6 +16,12 @@ import {
   untrustedCertificateIsRefused,
 } from '../fixtures/external-scenarios';
 import { testPki } from '../fixtures/tls';
+import {
+  filterNotAppliedStopsConsumer,
+  noLocalLeavesOutOwnMessages,
+  RawHandlersModule,
+  rawBodiesRoundTrip,
+} from '../fixtures/raw-and-filters';
 
 const ARTEMIS_URL = process.env.AMQP_ARTEMIS_URL ?? 'amqp://artemis:artemis@localhost:5675';
 /** TLS acceptor, SASL PLAIN. */
@@ -45,6 +51,7 @@ describe('Apache Artemis — single broker scenarios', () => {
           defaultDlqAddress: 'integ.dlq-holding',
         }),
         TestHandlersModule,
+        RawHandlersModule,
       ],
     }).compile();
     await mod.init();
@@ -210,5 +217,24 @@ describe('Apache Artemis — single broker scenarios', () => {
       saslMechanism: 'EXTERNAL',
       tls: { ca, cert: rogueCert, key: rogueKey },
     });
+  });
+
+  it('17. raw bodies — XML as an AMQP string and in a data section, bytes, JSON in a data section', async () => {
+    await rawBodiesRoundTrip(amqp);
+  });
+
+  it('19. no-local — an instance does not hear its own broadcasts', async () => {
+    await noLocalLeavesOutOwnMessages(amqp, { url: ARTEMIS_URL });
+  });
+
+  it('20. a filter the broker does not apply stops the consumer — never fed unfiltered messages', async () => {
+    // No AMQP filter expressions here: the broker attaches without echoing
+    // them, which is how the library tells.
+    await filterNotAppliedStopsConsumer(
+      { url: ARTEMIS_URL },
+      'integ.filters',
+      { creditWindow: 1, filter: { applicationProperties: { region: 'emea' } } },
+      { reason: 'not-applied', filters: ['application-properties-filter'] },
+    );
   });
 });

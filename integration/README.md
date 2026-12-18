@@ -1,6 +1,6 @@
 # Integration tests
 
-End-to-end tests that exercise the library against **real broker containers** — RabbitMQ 4.x, Apache Artemis, Apache Qpid Broker-J. Run separately from the unit suite to keep `npm test` fast and Docker-free.
+End-to-end tests that exercise the library against **real broker containers** — RabbitMQ 4.x, Apache Artemis, Apache Qpid Broker-J, and Kalahari when an image is supplied. Run separately from the unit suite to keep `npm test` fast and Docker-free.
 
 ## Prerequisites
 
@@ -18,6 +18,7 @@ file maps the test brokers to non-default host ports:
 | RabbitMQ | `5674` | `5684` | `5684` (same listener) | http://localhost:15674 |
 | Artemis  | `5675` | `5685` | `5695` | http://localhost:8161 |
 | Qpid     | `5676` | `5686` | `5696` | http://localhost:8163 |
+| Kalahari | `5677` | — | — | — |
 
 Override per-spec via the `AMQP_<BROKER>_URL`, `AMQP_<BROKER>_TLS_URL` and `AMQP_<BROKER>_EXTERNAL_URL` env vars (`<BROKER>` = `RABBITMQ`, `ARTEMIS`, `QPID`).
 
@@ -44,7 +45,7 @@ SKIP_BROKER_SETUP=1 KEEP_BROKERS=1 npm run test:integration -- integration/specs
 
 ## What's covered
 
-Each broker spec runs the same 18 scenarios:
+Each broker spec runs the same scenarios, 21 on RabbitMQ, Artemis and Qpid:
 
 1. `emit` + `@Consume` round-trip
 2. `send` + return value (request/reply via the shared reply destination)
@@ -63,7 +64,24 @@ Each broker spec runs the same 18 scenarios:
 15. TLS — `amqps://` with the test CA, SASL PLAIN
 16. SASL EXTERNAL — the client certificate is the identity; 16b, a certificate the CA did not sign gets no connection
 
-Scenarios 11 to 16b are written once, in `fixtures/external-scenarios.ts`, and run against every broker.
+17. Raw bodies — XML as an AMQP string and in a data section, every byte value in a data section, JSON in a data section read by the default format
+18. AMQP filters — properties, application properties, SQL, a selector beside filters, and on Kalahari `JSONPATH` / `XPATH` selectors: each subscriber gets exactly the messages its filters match (RabbitMQ, Kalahari)
+19. No-local — an instance does not hear its own broadcasts (Artemis, Qpid, Kalahari)
+20. A filter the broker does not apply stops the consumer with an `AmqpFilterError`; on Kalahari, one it refuses (`amqp:invalid-field`) too
+
+Scenarios 11 to 16b are written once, in `fixtures/external-scenarios.ts`, and 17 to 20 in `fixtures/raw-and-filters.ts`; each runs against every broker that implements it.
+
+## Kalahari
+
+Kalahari's image is not public, so its spec is skipped unless `AMQP_KALAHARI_URL` is set, and the CI does not run it. Build the image from the Kalahari repository, then:
+
+```bash
+KALAHARI_IMAGE=kalahari docker compose -f integration/docker-compose.yml --profile kalahari up -d --wait kalahari
+AMQP_KALAHARI_URL=amqp://app:app@localhost:5677 SKIP_BROKER_SETUP=1 KEEP_BROKERS=1 \
+  npm run test:integration -- integration/specs/kalahari.spec.ts
+```
+
+The `kalahari` service sits behind a compose profile: a plain `docker compose up` leaves it out. Its topology is `kalahari/kalahari.toml`.
 
 A separate `multi-broker.spec.ts` boots RabbitMQ and Artemis in one process and verifies cross-broker isolation, brand detection, and the strict broker-name requirement.
 
@@ -71,6 +89,7 @@ A separate `multi-broker.spec.ts` boots RabbitMQ and Artemis in one process and 
 
 - **RabbitMQ** — `rabbitmq/definitions.json` loaded at boot by the management plugin (queues, streams, DLX, bindings, the certificate user). `rabbitmq.conf` adds the TLS listener and SASL EXTERNAL (plugin `rabbitmq_auth_mechanism_ssl`, enabled in `enabled_plugins`).
 - **Artemis** — `artemis/broker.properties`, dropped into the image's `etc-override/` folder: the entrypoint copies it into the instance right after its first-boot `artemis create`, and Artemis applies it on top of the generated `broker.xml`. Anycast queues, multicast addresses for broadcast and replies, a dead-letter address, auto-creation off, two TLS acceptors. `login.config` + `cert-*.properties` add the JAAS domain of the EXTERNAL acceptor. (Mounting a whole `broker.xml` instead makes the entrypoint skip the instance creation.)
+- **Kalahari** — `kalahari/kalahari.toml`, mounted in place of the image's default configuration: anycast addresses for the work queues, multicast ones for broadcast, replies and the filter scenarios.
 - **Qpid** — `qpid/config.json` (ports, TLS key/trust stores, the External authentication provider) and `qpid/default.json` (queues, and fanout exchanges for every broadcast destination), copied by the image from `work-override/`. Qpid creates nothing on its own.
 - **TLS** — `tls/generate.sh` writes a test CA, a server certificate, a client certificate (`CN=integ-client`) and a self-signed "rogue" one to `tls/generated/` (git-ignored). Idempotent; re-generated when the server certificate is about to expire.
 

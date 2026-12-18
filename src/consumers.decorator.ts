@@ -5,6 +5,8 @@ import type {
   RetryPolicy,
   SubscribeOptions,
 } from './amqp.types';
+import { isBodyFormat } from './body-format';
+import { validateFilters } from './link-filters';
 
 /** Metadata key used by `AmqpConsumerExplorer` to locate handlers declared by
  *  `@Consume` and `@Subscribe` (both produce the same metadata shape — the
@@ -42,6 +44,8 @@ const SUBSCRIBE_DEFAULTS = {
  * @Consume('orders.create', { dlq: true })           // single-broker, options only
  * @Consume('orders.create', 'primary')               // multi-broker, no options
  * @Consume('orders.create', 'primary', { dlq: true })// multi-broker, with options
+ * @Consume('invoices', { format: 'text' })            // the body as a string, untouched
+ * @Consume('orders', { filter: { applicationProperties: { region: 'emea' } } })
  * ```
  *
  * Error policy:
@@ -69,6 +73,8 @@ export function Consume(address: string, arg2?: string | ConsumeOptions, arg3?: 
   }
   validateRetryPolicy(address, merged.retryPolicy);
   validateName(`@Consume('${address}')`, 'selector', merged.selector);
+  validateFormat(`@Consume('${address}')`, merged.format);
+  validateFilters(`@Consume('${address}')`, merged.filter);
   return defineMetadata({ address, brokerName, kind: 'consume', options: merged });
 }
 
@@ -85,8 +91,10 @@ export function Consume(address: string, arg2?: string | ConsumeOptions, arg3?: 
  * `durable` (see {@link SubscribeOptions.durable}), where the broker keeps
  * them for it.
  *
- * `selector` narrows what the broker delivers to this subscriber (see
- * {@link SubscribeOptions.selector}).
+ * `selector` and `filter` narrow what the broker delivers to this subscriber
+ * (see {@link SubscribeOptions.selector}, {@link SubscribeOptions.filter});
+ * `format` decides how the handler gets the body (JSON by default, or the
+ * text / bytes as they are).
  *
  * `maxDelivery`, `retryPolicy` and `dlq` are not exposed because streams
  * don't redeliver via the same mechanism as classic/quorum queues. If a
@@ -115,12 +123,16 @@ export function Subscribe(
     streamOffset: 'next',
     ...(options?.selector !== undefined && { selector: options.selector }),
     ...(options?.durable !== undefined && { durable: options.durable }),
+    ...(options?.format !== undefined && { format: options.format }),
+    ...(options?.filter !== undefined && { filter: options.filter }),
   };
   if (merged.maxWindow < 1) {
     throw new Error(`@Subscribe('${address}'): maxWindow must be >= 1 (got ${merged.maxWindow}).`);
   }
   validateName(`@Subscribe('${address}')`, 'selector', merged.selector);
   validateName(`@Subscribe('${address}')`, 'durable', merged.durable);
+  validateFormat(`@Subscribe('${address}')`, merged.format);
+  validateFilters(`@Subscribe('${address}')`, merged.filter);
   return defineMetadata({ address, brokerName, kind: 'subscribe', options: merged });
 }
 
@@ -145,6 +157,11 @@ function validateName(where: string, option: 'selector' | 'durable', value: stri
   if (typeof value !== 'string' || value.trim().length === 0) {
     throw new Error(`${where}: ${option} must be a non-empty string when set.`);
   }
+}
+
+function validateFormat(where: string, format: unknown): void {
+  if (format === undefined || isBodyFormat(format)) return;
+  throw new Error(`${where}: unknown body format '${String(format)}' (expected 'json', 'text' or 'binary').`);
 }
 
 function validateRetryPolicy(address: string, policy: RetryPolicy): void {

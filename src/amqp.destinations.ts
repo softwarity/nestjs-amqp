@@ -1,9 +1,7 @@
 import { Injectable } from '@nestjs/common';
-import type { AmqpQueue, AmqpTopic } from './amqp.queue';
-import type { EmitConfirmedOptions, EmitOptions, SendOptions } from './amqp.types';
-import type { BrokerPublisher } from './broker-publisher';
+import { type AmqpQueue, type AmqpTopic, bindQueue, bindTopic, splitDestinationArgs } from './amqp.queue';
+import type { AmqpDestinationOptions } from './amqp.types';
 import { BrokerRegistry } from './broker-registry';
-import type { Observable } from 'rxjs';
 
 /**
  * Runtime equivalent of the `@AmqpQueue` / `@AmqpTopic` property decorators.
@@ -29,49 +27,21 @@ import type { Observable } from 'rxjs';
 export class AmqpDestinations {
   constructor(private readonly registry: BrokerRegistry) {}
 
-  /** Return an {@link AmqpQueue} handle for `address` on the given broker. */
-  queue<T = unknown>(address: string, brokerName?: string): AmqpQueue<T> {
-    const publisher = this.registry.resolvePublisher(brokerName);
-    return new LocatedAmqpQueue<T>(publisher, address);
+  /** Return an {@link AmqpQueue} handle for `address` on the given broker.
+   *  `options` sets the body defaults of every publish through it. */
+  queue<T = unknown>(address: string, brokerName?: string, options?: AmqpDestinationOptions): AmqpQueue<T>;
+  queue<T = unknown>(address: string, options?: AmqpDestinationOptions): AmqpQueue<T>;
+  queue<T = unknown>(address: string, arg2?: string | AmqpDestinationOptions, arg3?: AmqpDestinationOptions): AmqpQueue<T> {
+    const { brokerName, options } = splitDestinationArgs(`AmqpDestinations.queue('${address}')`, arg2, arg3);
+    return bindQueue<T>(this.registry.resolvePublisher(brokerName), address, options);
   }
 
-  /** Return an {@link AmqpTopic} handle for `address` on the given broker. */
-  topic<T = unknown>(address: string, brokerName?: string): AmqpTopic<T> {
-    const publisher = this.registry.resolvePublisher(brokerName);
-    return new LocatedAmqpTopic<T>(publisher, address);
-  }
-}
-
-class LocatedAmqpQueue<T> implements AmqpQueue<T> {
-  constructor(
-    private readonly publisher: BrokerPublisher,
-    private readonly address: string,
-  ) {}
-
-  send<TRes>(payload: T, options?: SendOptions): Observable<TRes> {
-    return this.publisher.send<TRes>(this.address, payload, options);
-  }
-
-  emit(payload: T, options?: EmitOptions): boolean {
-    return this.publisher.emit(this.address, payload, options);
-  }
-
-  emitConfirmed(payload: T, options?: EmitConfirmedOptions): Observable<void> {
-    return this.publisher.emitConfirmed(this.address, payload, options);
-  }
-}
-
-class LocatedAmqpTopic<T> implements AmqpTopic<T> {
-  constructor(
-    private readonly publisher: BrokerPublisher,
-    private readonly address: string,
-  ) {}
-
-  emit(payload: T, options?: EmitOptions): boolean {
-    return this.publisher.emit(this.address, payload, options);
-  }
-
-  emitConfirmed(payload: T, options?: EmitConfirmedOptions): Observable<void> {
-    return this.publisher.emitConfirmed(this.address, payload, options);
+  /** Return an {@link AmqpTopic} handle for `address` on the given broker.
+   *  `options` sets the body defaults of every publish through it. */
+  topic<T = unknown>(address: string, brokerName?: string, options?: AmqpDestinationOptions): AmqpTopic<T>;
+  topic<T = unknown>(address: string, options?: AmqpDestinationOptions): AmqpTopic<T>;
+  topic<T = unknown>(address: string, arg2?: string | AmqpDestinationOptions, arg3?: AmqpDestinationOptions): AmqpTopic<T> {
+    const { brokerName, options } = splitDestinationArgs(`AmqpDestinations.topic('${address}')`, arg2, arg3);
+    return bindTopic<T>(this.registry.resolvePublisher(brokerName), address, options);
   }
 }

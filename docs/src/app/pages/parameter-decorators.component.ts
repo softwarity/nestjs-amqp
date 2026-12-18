@@ -19,9 +19,11 @@ import { CodeComponent } from '../code/code.component';
       </thead>
       <tbody>
         <tr>
-          <td><code>&#64;AmqpBody()</code></td>
-          <td><code>T</code> (cast at the call site)</td>
-          <td><code>codec.decode(message.body)</code></td>
+          <td><code>&#64;AmqpBody(format?)</code></td>
+          <td><code>T</code> (cast at the call site); <code>string</code> for <code>'text'</code>,
+            <code>Buffer</code> for <code>'binary'</code></td>
+          <td><code>codec.decode(message.body)</code> — or the body as it arrived, in the consumer's
+            <code>format</code> or the one given here (<a href="#/raw-bodies">Raw bodies</a>)</td>
         </tr>
         <tr>
           <td><code>&#64;AmqpAddress()</code></td>

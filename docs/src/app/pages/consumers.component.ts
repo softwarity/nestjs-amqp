@@ -92,6 +92,22 @@ onCreated(order: OrderBody): void &#123;       // single un-annotated arg = body
             stopped (error log) rather than unfiltered traffic. RabbitMQ filters on streams only: refused
             on <code>&#64;Consume</code> there.</td>
         </tr>
+        <tr>
+          <td><code>filter</code></td>
+          <td><em>(unset)</em></td>
+          <td>AMQP filters, applied with the selector (AND): <code>properties</code>
+            (<code>amqp:properties-filter</code>), <code>applicationProperties</code>
+            (<code>amqp:application-properties-filter</code>), <code>sql</code>
+            (<code>amqp:sql-filter</code>), <code>noLocal</code>. Checked against the broker's attach like
+            the selector. See <a routerLink="/filters">Selectors &amp; filters</a>.</td>
+        </tr>
+        <tr>
+          <td><code>format</code></td>
+          <td><code>'json'</code></td>
+          <td>How the handler gets the body: <code>'json'</code> (the codec), <code>'text'</code> (a string,
+            untouched), <code>'binary'</code> (a <code>Buffer</code>). See
+            <a routerLink="/raw-bodies">Raw bodies</a>.</td>
+        </tr>
       </tbody>
     </table>
 
@@ -128,6 +144,22 @@ onBulletinChanged(change: BulletinChange): void &#123;
             <code>LIKE</code>, <code>IS NULL</code>. Sent as a JMS selector to Artemis and Qpid, as an AMQP
             SQL filter to RabbitMQ. A broker that doesn't echo the filter back on attach gets the consumer
             stopped (error log) rather than unfiltered traffic. RabbitMQ filters on streams only: applied on the stream.</td>
+        </tr>
+        <tr>
+          <td><code>filter</code></td>
+          <td><em>(unset)</em></td>
+          <td>AMQP filters, applied with the selector (AND): <code>properties</code>
+            (<code>amqp:properties-filter</code>), <code>applicationProperties</code>
+            (<code>amqp:application-properties-filter</code>), <code>sql</code>
+            (<code>amqp:sql-filter</code>), <code>noLocal</code>. Checked against the broker's attach like
+            the selector. See <a routerLink="/filters">Selectors &amp; filters</a>.</td>
+        </tr>
+        <tr>
+          <td><code>format</code></td>
+          <td><code>'json'</code></td>
+          <td>How the handler gets the body: <code>'json'</code> (the codec), <code>'text'</code> (a string,
+            untouched), <code>'binary'</code> (a <code>Buffer</code>). See
+            <a routerLink="/raw-bodies">Raw bodies</a>.</td>
         </tr>
         <tr>
           <td><code>durable</code></td>

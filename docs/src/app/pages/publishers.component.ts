@@ -251,6 +251,22 @@ export class DynamicPublisher &#123;
             set here. snake_case to match the wire format.</td>
         </tr>
         <tr>
+          <td><code>format</code></td>
+          <td>all three</td>
+          <td>How the payload goes on the wire: <code>'json'</code> (default, the codec),
+            <code>'text'</code> (a string as an AMQP string), <code>'binary'</code> (bytes in a
+            <code>data</code> section). Also a default of <code>&#64;AmqpQueue</code> /
+            <code>&#64;AmqpTopic</code> / <code>AmqpDestinations</code>:
+            <code>&#64;AmqpQueue('invoices', &#123; format: 'text' &#125;)</code>. See
+            <a href="#/raw-bodies">Raw bodies</a>.</td>
+        </tr>
+        <tr>
+          <td><code>contentType</code></td>
+          <td>all three</td>
+          <td>Shorthand for <code>properties.content_type</code> (which wins when both are set) —
+            <code>'application/xml'</code>, <code>'image/png'</code>, … Also a destination default.</td>
+        </tr>
+        <tr>
           <td><code>applicationProperties</code></td>
           <td>all three</td>
           <td>Custom <code>Record&lt;string, unknown&gt;</code> — business metadata (tenant ID, trace ID,

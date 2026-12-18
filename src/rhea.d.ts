@@ -185,16 +185,42 @@ declare module 'rhea' {
     id: string;
   }
 
+  /** An AMQP value with its type fixed — what rhea's `wrap_*` return. Passed
+   *  through untouched wherever rhea encodes a plain value. */
+  interface Typed {
+    readonly value: unknown;
+  }
+
   interface RheaTypes {
     /** An AMQP described type — what a filter-set entry must be. A plain
      *  `{ descriptor, value }` object is encoded as a map instead, which
      *  brokers drop (RabbitMQ) or reject with a decode error (Qpid). */
-    wrap_described(value: unknown, descriptor: string | number): unknown;
+    wrap_described(value: unknown, descriptor: string | number): Typed;
+    /** A plain value, typed the way rhea types it by default. */
+    wrap(value: unknown): Typed;
+    /** A map; keys wrapped with `key_wrapper` (default: as their JS type). */
+    wrap_map(map: Record<string, unknown>, key_wrapper?: (key: string) => Typed): Typed;
+    wrap_symbol(value: string): Typed;
+    wrap_string(value: string): Typed;
+    wrap_binary(value: Buffer): Typed;
+    wrap_uint(value: number): Typed;
+    wrap_ulong(value: number): Typed;
+    wrap_timestamp(value: number): Typed;
+    /** A message-id: a string as a string, a number as a ulong, a Buffer as
+     *  a UUID — how rhea sends `message_id` / `correlation_id`. */
+    wrap_message_id(value: unknown): Typed;
+  }
+
+  interface RheaMessage {
+    /** A `data` body section holding `bytes` — a plain Buffer body goes out
+     *  as an `amqp-value` of type binary instead. */
+    data_section(bytes: Buffer): unknown;
   }
 
   interface RheaContainer extends Container {
     create_container(options?: { id?: string }): Container;
     readonly types: RheaTypes;
+    readonly message: RheaMessage;
   }
   const rhea: RheaContainer;
   export = rhea;

@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common';
 import type { Subscription } from 'rxjs';
 import { resolveAmqpOptions } from '../src/amqp.options';
+import { AmqpConnectionError, AmqpFilterError } from '../src/amqp.errors';
 import { BrokerConnection, type ReceiverRequest } from '../src/broker-connection';
 import { FakeConnection, type FakeReceiver } from './fake-rhea';
 
@@ -161,6 +162,140 @@ describe('Receiver links — selector and durable subscriptions', () => {
       const filters = filterOf(receiver);
       expect(Object.keys(filters).sort()).toEqual(['rabbitmq:stream-offset-spec', 'sql-filter']);
       expect(filters['rabbitmq:stream-offset-spec']!.descriptor.value).toBe('rabbitmq:stream-offset-spec');
+    });
+  });
+
+  describe('AMQP filters', () => {
+    const ALL = {
+      properties: { subject: '&p:order.' },
+      applicationProperties: { region: 'emea' },
+      sql: 'h.priority > 4',
+      noLocal: true,
+    };
+
+    it('puts each filter in the source filter set, beside the selector', () => {
+      const { broker, conn } = connect('Kalahari');
+      const { receiver } = consume(broker, conn, 'orders', { selector: "JSONPATH '$.items[?@.price > 100]'", filter: ALL });
+
+      const filters = filterOf(receiver);
+      expect(Object.keys(filters)).toEqual(['jms-selector', 'properties-filter', 'application-properties-filter', 'sql-filter', 'no-local']);
+      expect(filters['properties-filter']!.descriptor.value).toBe('amqp:properties-filter');
+      expect(filters['application-properties-filter']!.descriptor.value).toBe('amqp:application-properties-filter');
+      expect(filters['sql-filter']!.descriptor.value).toBe('amqp:sql-filter');
+      expect(Number(filters['no-local']!.descriptor.value)).toBe(0x468c00000003);
+    });
+
+    it('keeps consuming when the broker echoes every filter, and logs what it applies', () => {
+      const { broker, conn } = connect('Kalahari');
+      const { receiver, errors } = consume(broker, conn, 'orders', { filter: ALL });
+      const logged = jest.spyOn(Logger.prototype, 'log');
+
+      attach(receiver, filterOf(receiver));
+
+      expect(receiver.is_open()).toBe(true);
+      expect(errors).toEqual([]);
+      expect(logged).toHaveBeenCalledWith(
+        "receiver 'orders' attached, filters applied by the broker: properties-filter, application-properties-filter, sql-filter, no-local",
+      );
+    });
+
+    it('stops the consumer with an AmqpFilterError naming the filters the broker left out', () => {
+      const { broker, conn } = connect('apache-activemq-artemis');
+      const { receiver, errors } = consume(broker, conn, 'orders', { selector: 'a = 1', filter: { sql: 'b = 2', noLocal: true } });
+
+      // Artemis applies the JMS selector and no-local, not the AMQP SQL filter.
+      attach(receiver, { 'jms-selector': 'a = 1', 'no-local': 'NoLocalFilter{}' });
+
+      expect(receiver.is_open()).toBe(false);
+      const err = errors[0] as AmqpFilterError;
+      expect(err).toBeInstanceOf(AmqpFilterError);
+      expect(err).toBeInstanceOf(AmqpConnectionError);
+      expect(err.reason).toBe('not-applied');
+      expect(err.filters).toEqual(['sql-filter']);
+      expect(err.message).toMatch(/without the selector "a = 1" and the filters sql-filter, no-local \(filter 'sql-filter' not echoed back\)/);
+    });
+
+    it('checks the echo for a filter alone, without a selector', () => {
+      const { broker, conn } = connect('Apache Qpid Broker-J Core');
+      const { receiver, errors } = consume(broker, conn, 'orders', { filter: { applicationProperties: { region: 'emea' } } });
+
+      attach(receiver, null);
+
+      expect(receiver.is_open()).toBe(false);
+      expect((errors[0] as AmqpFilterError).filters).toEqual(['application-properties-filter']);
+    });
+
+    it('surfaces a refused filter (amqp:invalid-field) with the broker\'s description, once', () => {
+      const { broker, conn } = connect('Kalahari');
+      const { receiver, errors } = consume(broker, conn, 'orders', { filter: { sql: 'a = ' } });
+      const error = { condition: 'amqp:invalid-field', description: 'invalid SQL filter: unexpected end at 4' };
+
+      receiver.fire('receiver_error', { receiver: { error } } as never);
+      receiver.fire('receiver_error', { receiver: { error } } as never);
+
+      expect(receiver.is_open()).toBe(false);
+      expect(errors).toHaveLength(1);
+      const err = errors[0] as AmqpFilterError;
+      expect(err.reason).toBe('refused');
+      expect(err.condition).toBe('amqp:invalid-field');
+      expect(err.description).toBe('invalid SQL filter: unexpected end at 4');
+      expect(err.message).toBe(
+        "the broker refused the filter sql-filter on 'orders': amqp:invalid-field - invalid SQL filter: unexpected end at 4",
+      );
+      expect(errorLog).toHaveBeenCalledTimes(1);
+    });
+
+    it('waits for the reason when the broker refuses the link — an attach with a null source, then a detach', () => {
+      const { broker, conn } = connect('Kalahari');
+      const { receiver, errors } = consume(broker, conn, 'orders', { filter: { sql: 'a = ' } });
+      // What rhea hands over for a null source: a typed AMQP null, not `null`.
+      receiver.remote = { attach: { source: jest.requireActual('rhea').types.wrap(null) } };
+      receiver.fire('receiver_open');
+
+      expect(errors).toEqual([]);
+
+      receiver.fire('receiver_error', { receiver: { error: { condition: 'amqp:invalid-field', description: 'bad' } } } as never);
+
+      expect((errors[0] as AmqpFilterError).reason).toBe('refused');
+      expect(errors).toHaveLength(1);
+    });
+
+    it('leaves other link errors on the existing path — a warning, the consumer not errored', () => {
+      const { broker, conn } = connect('Kalahari');
+      const { errors } = consume(broker, conn, 'orders', {});
+      conn.receivers[conn.receivers.length - 1]!.fire('receiver_error', {
+        receiver: { error: { condition: 'amqp:invalid-field', description: 'x' } },
+      } as never);
+
+      expect(errors).toEqual([]);
+      expect(warnLog).toHaveBeenCalledWith(expect.stringMatching(/receiver_error 'orders'/));
+    });
+
+    it('RabbitMQ: refuses a content filter outside a stream, before attaching', () => {
+      const { broker, conn } = connect('RabbitMQ');
+      const before = conn.receivers.length;
+      const errors: unknown[] = [];
+      broker.messages$('orders', { creditWindow: 10, filter: { applicationProperties: { region: 'emea' } } }).subscribe({ error: (e) => errors.push(e) });
+
+      expect(conn.receivers).toHaveLength(before);
+      const err = errors[0] as AmqpFilterError;
+      expect(err.reason).toBe('unsupported');
+      expect(err.message).toMatch(/the filter application-properties-filter on 'orders' refused: RabbitMQ applies filters on stream queues only/);
+    });
+
+    it('RabbitMQ stream: sends the filters as on any broker', () => {
+      const { broker, conn } = connect('RabbitMQ');
+      const { receiver } = consume(broker, conn, 'changes', { streamOffset: 'next', filter: { properties: { subject: 'a' }, sql: 'b = 1' } });
+
+      expect(Object.keys(filterOf(receiver)).sort()).toEqual(['properties-filter', 'rabbitmq:stream-offset-spec', 'sql-filter']);
+    });
+
+    it('RabbitMQ: refuses a selector and filter.sql together — both would be SQL filters there', () => {
+      const { broker } = connect('RabbitMQ');
+      const errors: unknown[] = [];
+      broker.messages$('changes', { creditWindow: 10, streamOffset: 'next', selector: 'a = 1', filter: { sql: 'b = 2' } }).subscribe({ error: (e) => errors.push(e) });
+
+      expect((errors[0] as Error).message).toMatch(/selector and filter.sql on 'changes' refused/);
     });
   });
 

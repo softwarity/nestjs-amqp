@@ -1,0 +1,63 @@
+# Integration topology for @softwarity/nestjs-amqp on Kalahari.
+#
+# Mounted at /etc/kalahari/kalahari.toml in the container (see the `kalahari`
+# service of docker-compose.yml). Work queues are anycast addresses, broadcast
+# destinations and the reply address multicast ones; every other setting is
+# Kalahari's default (Artemis-compatible), auto-creation included.
+
+[broker]
+data_dir = "/var/lib/kalahari"
+
+[[listeners]]
+name = "amqp"
+bind = "0.0.0.0:5672"
+sasl_mechanisms = ["PLAIN"]
+# The suite connects from the host through a published port, without TLS.
+allow_plain_without_tls = true
+
+[[users]]
+name = "app"
+password = "app"
+roles = ["app"]
+
+[[security]]
+match = "#"
+all = ["app"]
+
+# --- Work queues (anycast: a queue named like the address) -------------------
+[[addresses]]
+name = "integ.simple"
+routing = ["anycast"]
+
+[[addresses]]
+name = "integ.request-reply"
+routing = ["anycast"]
+
+[[addresses]]
+name = "integ.codec"
+routing = ["anycast"]
+
+[[addresses]]
+name = "integ.raw-text"
+routing = ["anycast"]
+
+[[addresses]]
+name = "integ.raw-binary"
+routing = ["anycast"]
+
+# --- Broadcast (multicast: a subscription per receiver) ----------------------
+[[addresses]]
+name = "integ.broadcast"
+routing = ["multicast"]
+
+[[addresses]]
+name = "integ.replies"
+routing = ["multicast"]
+
+[[addresses]]
+name = "integ.filtered"
+routing = ["multicast"]
+
+[[addresses]]
+name = "integ.filters"
+routing = ["multicast"]

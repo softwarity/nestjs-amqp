@@ -4,7 +4,7 @@ import rhea from 'rhea';
 import type { Connection, EventContext, Message, Receiver, Sender, Source } from 'rhea';
 import { BehaviorSubject, EMPTY, Observable, ReplaySubject, Subject } from 'rxjs';
 import { filter, take } from 'rxjs/operators';
-import { AmqpConnectionError, AmqpPublishError } from './amqp.errors';
+import { AmqpConnectionError, AmqpFilterError, AmqpPublishError } from './amqp.errors';
 import {
   failSpan,
   injectTraceContext,
@@ -16,8 +16,10 @@ import {
   withSpan,
 } from './telemetry';
 import type { ResolvedBrokerOptions } from './amqp.options';
-import type { IncomingMessage, StreamOffset } from './amqp.types';
+import type { AmqpBodyFormat, AmqpFilters, IncomingMessage, StreamOffset } from './amqp.types';
 import { type AmqpBodyCodec, defaultBodyCodec } from './body-codec';
+import { decodeBody, encodeBody } from './body-format';
+import { buildFilterSet, describeFilters, hasContentFilters, hasFilters } from './link-filters';
 import { toRheaConnectOptions } from './connection-options';
 import { normalizeIncoming, toRheaOutgoing } from './rhea-adapter';
 import type { ExpectedDestination } from './topology-manifest';
@@ -168,14 +170,16 @@ export class BrokerConnection {
     return this.brandVersion;
   }
 
-  /** Encode a JS value using the broker's configured body codec. */
-  encodeBody(value: unknown): unknown {
-    return this.codec.encode(value);
+  /** Encode a JS value for the wire: with the broker's body codec for
+   *  `'json'` (the default), as it is for `'text'` and `'binary'`. */
+  encodeBody(value: unknown, format?: AmqpBodyFormat): unknown {
+    return encodeBody(this.codec, value, format);
   }
 
-  /** Decode an incoming body using the broker's configured body codec. */
-  decodeBody(body: unknown): unknown {
-    return this.codec.decode(body);
+  /** Decode an incoming body: with the broker's body codec for `'json'` (the
+   *  default), as a string for `'text'`, as a Buffer for `'binary'`. */
+  decodeBody(body: unknown, format?: AmqpBodyFormat): unknown {
+    return decodeBody(this.codec, body, format);
   }
 
   /** Open the connection. Called by `BrokerRegistry.onModuleInit`. */
@@ -250,16 +254,11 @@ export class BrokerConnection {
           subscriber.error(new AmqpConnectionError(`AMQP connection '${this.options.name}' vanished`));
           return;
         }
-        if (opts.selector !== undefined && this.brandDetected === 'rabbitmq' && opts.streamOffset === undefined) {
-          // RabbitMQ filters on stream queues only — and, measured on 4.4,
-          // echoes the filter back on a quorum queue all the same while
-          // delivering everything. The echo check below cannot catch that, so
-          // a selector outside a stream (any @Consume) is refused up front.
-          const reason =
-            `selector "${opts.selector}" on '${address}' refused: RabbitMQ applies filters on stream queues only ` +
-            `(@Subscribe), and accepts then ignores them on other queues — this consumer would get every message`;
-          this.logger.error(reason);
-          subscriber.error(new AmqpConnectionError(reason));
+        const filtered = opts.selector !== undefined || hasFilters(opts.filter);
+        const refusal = this.unsupportedFilters(address, opts);
+        if (refusal) {
+          this.logger.error(refusal.message);
+          subscriber.error(refusal);
           return;
         }
         if (opts.durable !== undefined && this.brandDetected === 'rabbitmq') {
@@ -268,6 +267,7 @@ export class BrokerConnection {
         const filters = {
           ...(opts.streamOffset !== undefined && this.streamOffsetFilterFor(opts.streamOffset, address)),
           ...(opts.selector !== undefined && this.selectorFilterFor(opts.selector)),
+          ...buildFilterSet(opts.filter),
         };
         const source: Parameters<Connection['open_receiver']>[0] = {
           ...(opts.durable !== undefined && { name: opts.durable }),
@@ -281,22 +281,65 @@ export class BrokerConnection {
         };
         receiver = conn.open_receiver(source);
         const current = receiver;
-        current.on('receiver_open', () => {
-          this.logger.debug(`receiver_open '${address}'`);
-          if (opts.selector === undefined) return;
-          const refused = this.unappliedFilter(current, filters);
-          if (!refused) return;
-          const reason = `the broker attached '${address}' without the selector "${opts.selector}" (filter '${refused}' not echoed back) — ` + `it does not filter there, so this consumer is stopped rather than fed unfiltered messages`;
-          this.logger.error(reason);
+        let stopped = false;
+        const stop = (err: AmqpFilterError): void => {
+          if (stopped) return;
+          stopped = true;
+          this.logger.error(err.message);
           if (current.is_open()) current.close();
-          subscriber.error(new AmqpConnectionError(reason));
+          subscriber.error(err);
+        };
+        current.on('receiver_open', () => {
+          if (!filtered) {
+            this.logger.debug(`receiver_open '${address}'`);
+            return;
+          }
+          if (!hasRemoteSource(current)) {
+            // An attach without a source is how a broker refuses a link: the
+            // detach carrying the reason follows (AMQP 1.0, 2.6.3). Judge on
+            // that reason, not on the filters this empty attach cannot echo.
+            this.logger.debug(`receiver '${address}' attached without a source — the broker is refusing the link`);
+            return;
+          }
+          const missing = this.unappliedFilters(current, filters);
+          if (missing.length === 0) {
+            // What the broker says it applies — the attach echoes the filter set.
+            this.logger.log(`receiver '${address}' attached, filters applied by the broker: ${Object.keys(echoedFilters(current)).join(', ')}`);
+            return;
+          }
+          stop(
+            new AmqpFilterError(
+              address,
+              'not-applied',
+              `the broker attached '${address}' without ${describeRequested(opts)} (filter ${missing.map((k) => `'${k}'`).join(', ')} not echoed back) — ` +
+                `it does not filter there, so this consumer is stopped rather than fed unfiltered messages`,
+              missing,
+            ),
+          );
         });
         current.on('message', (ctx) => {
           if (!ctx.message || !ctx.delivery) return;
           subscriber.next({ address, message: normalizeIncoming(ctx.message), delivery: ctx.delivery });
         });
         current.on('receiver_error', (ctx) => {
-          this.logger.warn(`receiver_error '${address}': ${describeAmqpError(extractAmqpError(ctx))}`);
+          const err = extractAmqpError(ctx);
+          const { condition, description } = amqpErrorFields(err);
+          if (filtered && condition === 'amqp:invalid-field') {
+            // The broker read the filters and refused them — a syntax error in
+            // an expression, a value of the wrong type. Retrying cannot help.
+            stop(
+              new AmqpFilterError(
+                address,
+                'refused',
+                `the broker refused ${describeRequested(opts)} on '${address}': ${describeAmqpError(err)}`,
+                Object.keys(filters),
+                condition,
+                description,
+              ),
+            );
+            return;
+          }
+          this.logger.warn(`receiver_error '${address}': ${describeAmqpError(err)}`);
         });
       });
       return () => {
@@ -309,15 +352,49 @@ export class BrokerConnection {
   }
 
   /**
-   * The first filter the broker left out of its attach, if any. AMQP 1.0
-   * has the receiving end echo the filters it actually applies; one that is
-   * missing was not understood, and a filter the broker ignores is a consumer
-   * that silently gets everything (RabbitMQ does exactly that with a JMS
-   * selector).
+   * The filters the broker left out of its attach. AMQP 1.0 has the
+   * receiving end echo the filters it actually applies; one that is missing
+   * was not understood, and a filter the broker ignores is a consumer that
+   * silently gets everything (RabbitMQ does exactly that with a JMS selector).
    */
-  private unappliedFilter(receiver: Receiver, requested: Record<string, unknown>): string | undefined {
-    const echoed = receiver.remote?.attach?.source?.filter ?? {};
-    return Object.keys(requested).find((key) => !(key in echoed));
+  private unappliedFilters(receiver: Receiver, requested: Record<string, unknown>): string[] {
+    const echoed = echoedFilters(receiver);
+    return Object.keys(requested).filter((key) => !(key in echoed));
+  }
+
+  /**
+   * Filters this broker is known to accept and then not honour — refused
+   * before attaching, because the echo check cannot catch them.
+   *
+   * RabbitMQ filters on stream queues only — and, measured on 4.4, echoes a
+   * filter back on a quorum queue all the same while delivering everything.
+   * So a filter on the content outside a stream (any `@Consume`) is refused
+   * up front. A selector and an SQL filter together would be two SQL filters
+   * there (the selector is sent as one): refused too, rather than guessing
+   * which one it keeps.
+   */
+  private unsupportedFilters(address: string, opts: ReceiverRequest): AmqpFilterError | undefined {
+    if (this.brandDetected !== 'rabbitmq') return undefined;
+    const content = opts.selector !== undefined || hasContentFilters(opts.filter);
+    if (content && opts.streamOffset === undefined) {
+      return new AmqpFilterError(
+        address,
+        'unsupported',
+        `${describeRequested(opts)} on '${address}' refused: RabbitMQ applies filters on stream queues only ` +
+          `(@Subscribe), and accepts then ignores them on other queues — this consumer would get every message`,
+        describeFilters(opts.filter),
+      );
+    }
+    if (opts.selector !== undefined && opts.filter?.sql !== undefined) {
+      return new AmqpFilterError(
+        address,
+        'unsupported',
+        `selector and filter.sql on '${address}' refused: RabbitMQ takes the selector as an amqp:sql-filter already — ` +
+          `combine both expressions in one (with AND)`,
+        ['sql-filter'],
+      );
+    }
+    return undefined;
   }
 
   /**
@@ -867,7 +944,33 @@ export interface ReceiverRequest {
   readonly creditWindow: number;
   readonly streamOffset?: StreamOffset;
   readonly selector?: string;
+  readonly filter?: AmqpFilters;
   readonly durable?: string;
+}
+
+/**
+ * Whether the broker's attach carries a source. A refusing broker answers
+ * with a null one — which rhea hands over as a typed AMQP null, an object,
+ * rather than as `null` — then detaches with the reason.
+ */
+function hasRemoteSource(receiver: Receiver): boolean {
+  const source = receiver.remote?.attach?.source as { type?: { name?: string }; value?: unknown } | null | undefined;
+  if (source === null || source === undefined) return false;
+  return !(source.type?.name === 'Null' && source.value === null);
+}
+
+/** The filter set of the broker's attach — what it says it applies. */
+function echoedFilters(receiver: Receiver): Record<string, unknown> {
+  return receiver.remote?.attach?.source?.filter ?? {};
+}
+
+/** "the selector "…" and the filters properties-filter, no-local", for errors. */
+function describeRequested(opts: ReceiverRequest): string {
+  const parts: string[] = [];
+  if (opts.selector !== undefined) parts.push(`the selector "${opts.selector}"`);
+  const filters = describeFilters(opts.filter);
+  if (filters.length > 0) parts.push(`the filter${filters.length > 1 ? 's' : ''} ${filters.join(', ')}`);
+  return parts.join(' and ');
 }
 
 /** AMQP errors hide on different paths of the rhea EventContext depending on

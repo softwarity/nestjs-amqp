@@ -16,11 +16,22 @@ import {
   untrustedCertificateIsRefused,
 } from '../fixtures/external-scenarios';
 import { testPki } from '../fixtures/tls';
+import {
+  amqpFiltersSelectMessages,
+  filterNotAppliedStopsConsumer,
+  filterSubscribersModule,
+  RawHandlersModule,
+  rawBodiesRoundTrip,
+} from '../fixtures/raw-and-filters';
 
 const RABBIT_URL = process.env.AMQP_RABBITMQ_URL ?? 'amqp://guest:guest@localhost:5674';
 /** One TLS listener for both: PLAIN without a client certificate, EXTERNAL with one. */
 const RABBIT_TLS_URL = process.env.AMQP_RABBITMQ_TLS_URL ?? 'amqps://guest:guest@localhost:5684';
 const RABBIT_EXTERNAL_URL = process.env.AMQP_RABBITMQ_EXTERNAL_URL ?? 'amqps://localhost:5684';
+/** The filter subscribers RabbitMQ can serve: it has no JMS selector, so no
+ *  JSONPATH / XPATH — Kalahari's spec covers those — and it does not take an
+ *  SQL filter and property filters on one link (scenario 20). */
+const RABBIT_FILTERS = ['properties', 'applicationProperties', 'sql'];
 
 describe('RabbitMQ — single broker scenarios', () => {
   let mod: TestingModule;
@@ -35,6 +46,8 @@ describe('RabbitMQ — single broker scenarios', () => {
           defaultDlqAddress: 'integ.dlq-holding',
         }),
         TestHandlersModule,
+        RawHandlersModule,
+        filterSubscribersModule('integ.filters', RABBIT_FILTERS),
       ],
     }).compile();
     await mod.init();
@@ -212,6 +225,37 @@ describe('RabbitMQ — single broker scenarios', () => {
       saslMechanism: 'EXTERNAL',
       tls: { ca, cert: rogueCert, key: rogueKey },
     });
+  });
+
+  it('17. raw bodies — XML as an AMQP string and in a data section, bytes, JSON in a data section', async () => {
+    await rawBodiesRoundTrip(amqp);
+  });
+
+  it('18. AMQP filters on a stream — properties, application properties, SQL, a selector with filters', async () => {
+    // RabbitMQ 4.x evaluates the AMQP filter expressions on stream queues,
+    // and has no JMS selector (so no JSONPATH / XPATH): Kalahari's spec
+    // covers those. A filter outside a stream is refused by the library.
+    await amqpFiltersSelectMessages(amqp, 'integ.filters', RABBIT_FILTERS);
+  });
+
+  it('20. a filter the broker does not apply stops the consumer — an SQL filter beside property filters, no-local', async () => {
+    // Measured on 4.x: RabbitMQ attaches the link with the property filters
+    // and without the SQL one (the selector, sent as amqp:sql-filter). The
+    // echo check is what keeps such a consumer from getting more than it
+    // asked for.
+    await filterNotAppliedStopsConsumer(
+      { url: RABBIT_URL },
+      'integ.filters',
+      { creditWindow: 1, streamOffset: 'next', selector: "region = 'emea'", filter: { applicationProperties: { kind: 'order' } } },
+      { reason: 'not-applied', filters: ['sql-filter'] },
+    );
+    // No no-local on RabbitMQ: left out of the attach the same way.
+    await filterNotAppliedStopsConsumer(
+      { url: RABBIT_URL },
+      'integ.filters',
+      { creditWindow: 1, streamOffset: 'next', filter: { noLocal: true } },
+      { reason: 'not-applied', filters: ['no-local'] },
+    );
   });
 
   // Kept last, and it must stay last — after 11 to 16 too: RabbitMQ answers a

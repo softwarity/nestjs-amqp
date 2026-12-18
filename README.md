@@ -34,13 +34,15 @@
 - 🎯 **Decorator-based** publishers (`@AmqpQueue`, `@AmqpTopic`) and consumers (`@Consume`, `@Subscribe`)
 - 🌐 **Multi-broker** — speak to several brokers from one service; one connection / reply stream / DLQ per broker
 - 🔄 **Request/Reply** via per-process correlation prefix on a shared reply stream (opt-in)
-- 📡 **Broadcast/PubSub** (`@Subscribe`) — RabbitMQ streams, Artemis multicast addresses, Qpid fanout exchanges; with [durable subscriptions and selectors](#external-subscribers--durable-subscriptions-selectors-tls)
+- 📡 **Broadcast/PubSub** (`@Subscribe`) — RabbitMQ streams, Artemis multicast addresses, Qpid fanout exchanges; with [durable subscriptions and selectors](#external-subscribers--durable-subscriptions-selectors-filters-tls)
 - 🔒 **TLS (`amqps://`) and SASL EXTERNAL** — client-certificate authentication, private CAs
 - ✔️ **Confirmed publish** (`emitConfirmed`) — wait for the broker's delivery verdict instead of an optimistic boolean
 - 🔭 **[OpenTelemetry built in](#observability--opentelemetry)** — traces **and** metrics, with no configuration and no dependency on the SDK. Nothing to enable: register an SDK in your app and the spans and instruments appear
 - 🔁 **Built-in retry policy** (`maxDelivery`, `dlq`) on work-queue consumers (opt-in)
 - 💀 **Optional DLQ browser** — paginate, replay, drop dead-lettered messages
 - 🧬 **Pluggable wire codec** — JSON by default with `Date` round-trip + ObjectId auto-rehydration; bring your own per broker (msgpack, protobuf, …)
+- 📄 **[Raw bodies](#raw-bodies--text-xml-bytes)** — send and receive text (XML, CSV…) or bytes as they are, per message, per destination or per consumer
+- 🔍 **[Selectors and AMQP filters](#amqp-filters--subscribeaddress--filter-)** — JMS selectors, properties / application-properties / SQL filter expressions and no-local, applied by the broker, checked against what it says it applies
 - 🔧 **`forRoot` / `forRootAsync`** configuration
 - ⚛️ **RxJS-native** — no Promise wrapper, no axios-style imperative shapes
 
@@ -193,7 +195,7 @@ The bootstrap above intentionally skips three optional features. Add them à la 
 | [Confirmed publish (`emitConfirmed()`)](#confirmed-publish--emitconfirmed) | Know whether the broker actually took the message. | Nothing — subscribe to the returned Observable instead of reading `emit()`'s boolean. |
 | [Retry & DLQ](#retry--dlq--opt-in) | Auto-retry on handler error, then route the failed message to a DLQ. | Declare a DLX + DLQ broker-side, set `{ maxDelivery, dlq: true }` on the decorator. |
 | [Multiple brokers](#multi-broker) | Speak to several brokers from one service. | Pass an array to `forRoot`, pass `brokerName` on each decorator. |
-| [Durable subscriptions, selectors, TLS](#external-subscribers--durable-subscriptions-selectors-tls) | Survive an absence, filter on the broker, authenticate with a certificate. | `durable` / `selector` on the decorator, `tls` / `saslMechanism` on the broker. |
+| [Durable subscriptions, selectors, TLS](#external-subscribers--durable-subscriptions-selectors-filters-tls) | Survive an absence, filter on the broker, authenticate with a certificate. | `durable` / `selector` on the decorator, `tls` / `saslMechanism` on the broker. |
 
 ---
 
@@ -512,7 +514,49 @@ type RetryPolicy =
 
 ---
 
-# External subscribers — durable subscriptions, selectors, TLS
+# Raw bodies — text, XML, bytes
+
+JSON is the default: the [codec](#serialization--deserialization--per-broker) writes it, and parses it back. To put a string or bytes on the wire **as they are** — an XML document, a CSV line, an image — pick a body `format`:
+
+| `format` | On the wire | The handler gets |
+|---|---|---|
+| `'json'` (default) | the codec's JSON, in an AMQP string | the decoded value |
+| `'text'` | the string, as an AMQP string (`amqp-value`, a JMS `TextMessage`) | the string, untouched — from an AMQP string, or from `data` sections read as UTF-8 |
+| `'binary'` | one `data` section (a JMS `BytesMessage`), from a `Buffer`, a `Uint8Array`, an `ArrayBuffer` or a string (UTF-8) | a `Buffer` — from `data` sections (joined), AMQP binary, or an AMQP string |
+
+Text **in a `data` section** — what most non-JMS clients send, and what a broker reads as XML or JSON by its content type — is `'binary'` with a `contentType`.
+
+### Sending — per message, or per destination
+
+```ts
+// Per message.
+this.orders.emit(xml, { format: 'text', contentType: 'application/xml' });
+this.images.emit(png, { format: 'binary', contentType: 'image/png' });
+
+// Per destination: every publish through the handle — a call can still override.
+@AmqpQueue('invoices', { format: 'text', contentType: 'application/xml' })
+private readonly invoices!: AmqpQueue<string>;
+
+this.amqp.topic<Buffer>('images', { format: 'binary' });   // AmqpDestinations
+```
+
+`contentType` is a shorthand for `properties.content_type` (which wins when both are set). `emit()`, `emitConfirmed()` and `send()` all take `format` and `contentType`. A payload that does not fit its format — an object sent as `'text'` — is a programming error: `emit()` throws, `emitConfirmed()` and `send()` error their Observable.
+
+### Receiving — per consumer, or per parameter
+
+```ts
+@Consume('invoices', { format: 'text' })
+onInvoice(xml: string, @AmqpProperty('content_type') contentType?: string): void { … }
+
+@Subscribe('images')
+onImage(@AmqpBody('binary') png: Buffer): void { … }   // overrides the consumer's format
+```
+
+A body that cannot be read the way the handler asked — `'text'` asked of an AMQP map — fails the message: the consumer's error policy settles it, as for a handler that throws.
+
+The default JSON format also reads **JSON in `data` sections** — how Go, .NET or Python clients usually send it. Until 1.4 such a body reached the handler as rhea's section object.
+
+# External subscribers — durable subscriptions, selectors, filters, TLS
 
 What a service needs when it subscribes to a broker it does not own. Each item below runs in the integration suite against every broker that can do it — see the [support matrix](#broker-support).
 
@@ -540,6 +584,43 @@ onEuOrder(event: OrderEvent): void { … }
 The broker hands the receiver only the messages whose **application properties** match. Write the expression in the subset JMS selectors and AMQP SQL filter expressions share — comparisons, `AND` / `OR` / `NOT`, `IN`, `LIKE`, `IS NULL`. The library sends it in the form the peer understands: `apache.org:selector-filter:string` (JMS selector) to Artemis and Qpid, `amqp:sql-filter` to RabbitMQ.
 
 A filter the broker does not apply would hand the handler **everything**, so the library checks: a broker that attaches the link without echoing the filter back gets the consumer stopped, with an error log. RabbitMQ filters on **stream queues only** — and echoes the filter on a quorum queue while ignoring it — so there, a selector is accepted on `@Subscribe` and refused on `@Consume`.
+
+### AMQP filters — `@Subscribe(address, { filter })` / `@Consume(address, { filter })`
+
+Besides a selector, a consumer can ask the broker for the AMQP **filter expressions** and for **no-local**:
+
+```ts
+@Subscribe('orders', {
+  filter: {
+    properties: { subject: '&p:order.' },              // amqp:properties-filter (0x173)
+    applicationProperties: { region: 'emea' },        // amqp:application-properties-filter (0x174)
+    sql: "p.subject LIKE 'order.%' AND amount > 100", // amqp:sql-filter (0x120)
+    noLocal: true,                                    // apache.org:no-local-filter:list
+  },
+})
+onOrder(order: Order): void { … }
+```
+
+| Option | Matches |
+|---|---|
+| `properties` | the standard properties, by their `MessageProperties` names (`subject`, `content_type`, `message_id`, `creation_time`…): equality, `&p:` prefix, `&s:` suffix on strings. Sent under their AMQP names (`content-type`…) with the field's type |
+| `applicationProperties` | application properties: equality, `&p:` / `&s:` on strings |
+| `sql` | the AMQP SQL dialect — `h.` the header (`h.priority`), `p.` the properties (`p.subject`), any other name an application property |
+| `noLocal` | leaves out the messages published on the consumer's own connection — an instance does not hear its own broadcasts |
+
+**Every filter on a link applies, with the selector (AND).** Typos are caught when the class is declared — an unknown property, a value of the wrong type, an empty map.
+
+**The library checks what the broker applies.** The broker's attach echoes the filters it applies; one left out is one it ignores, and the consumer is stopped with an `AmqpFilterError` (`reason: 'not-applied'`, `filters` naming the missing ones) instead of receiving everything. A filter the broker refuses — `amqp:invalid-field`, a syntax error — stops it the same way (`reason: 'refused'`), with the broker's description:
+
+```
+ERROR [BrokerConnection:default] the broker refused the filter sql-filter on 'orders': amqp:invalid-field - invalid SQL filter: invalid selector at 8: expected a value
+```
+
+When it attaches, the consumer logs what the broker says it applies: `receiver 'orders' attached, filters applied by the broker: jms-selector, properties-filter`.
+
+Body selectors work through `selector` where the broker has them — Kalahari reads JSON and XML bodies (`JSONPATH '$.items[?@.price > 100]'`, `XPATH '/order/item[@price > 100]'`); send XML as `'text'`, or as `'binary'` with an XML `contentType`.
+
+Who implements what: [support matrix](#broker-support).
 
 ### TLS — `tls`
 
@@ -631,13 +712,14 @@ Forgetting the broker name in a multi-broker setup throws clearly at boot.
 ### Decorators
 
 ```ts
-@AmqpQueue(address, brokerName?)        // Property → AmqpQueue<T> (emit + emitConfirmed + send)
-@AmqpTopic(address, brokerName?)        // Property → AmqpTopic<T> (emit + emitConfirmed)
+@AmqpQueue(address, brokerName?, options?)   // Property → AmqpQueue<T> (emit + emitConfirmed + send)
+@AmqpTopic(address, brokerName?, options?)   // Property → AmqpTopic<T> (emit + emitConfirmed)
+                                             //   options: { format, contentType } — body defaults
 
 @Consume(address, brokerName?, options?)     // Method, work-queue consumer
-                                             //   { maxDelivery, dlq, retryPolicy, maxWindow, selector }
+                                             //   { maxDelivery, dlq, retryPolicy, maxWindow, selector, filter, format }
 @Subscribe(address, brokerName?, options?)   // Method, broadcast subscriber
-                                             //   { maxWindow, selector, durable }
+                                             //   { maxWindow, selector, filter, format, durable }
 ```
 
 `brokerName` is optional when a single broker is configured. With several brokers, omitting it throws at boot.
@@ -645,7 +727,8 @@ Forgetting the broker name in a multi-broker setup throws clearly at boot.
 ### Parameter decorators
 
 ```ts
-@AmqpBody()                // T — decoded body (also: a single un-annotated param is implicit @AmqpBody())
+@AmqpBody(format?)         // T — decoded body (also: a single un-annotated param is implicit @AmqpBody());
+                           //   'text' → string, 'binary' → Buffer, as they arrived
 @AmqpAddress()             // string — the @Subscribe address
 @AmqpDeliveryCount()       // number — 1-based attempt count
 @AmqpHeader()              // MessageHeader — durable, priority, ttl, delivery_count
@@ -718,6 +801,7 @@ Default `JsonBodyCodec`:
 | Class | Where it surfaces |
 |---|---|
 | `AmqpConnectionError` | Connection-level issues, `send()` when AMQP is disabled, when no reply stream is configured, or when the broker refused the configured reply stream (missing queue, permission denied) |
+| `AmqpFilterError` | A consumer stopped because the broker does not apply its `selector` / `filter`: `reason` `'not-applied'` (left out of the attach), `'refused'` (`amqp:invalid-field`, with `condition` / `description`) or `'unsupported'` (a filter on a RabbitMQ queue that is not a stream). Extends `AmqpConnectionError`. Logged at error level; the consumer receives nothing |
 | `AmqpTimeoutError` | `send()` Observable when no reply arrives in time. Carries `address`, `correlationId`, `timeoutMs` |
 | `AmqpPublishError` | `emitConfirmed()` Observable when the broker didn't take the message. Carries `address`, `outcome` (`released` / `rejected` / `modified` / `unsent` / `disconnected` / `timeout`), `reason`, and the AMQP `condition` / `description` when the broker reported one |
 | `AmqpHandlerError` | Reserved for future use |
@@ -725,33 +809,40 @@ Default `JsonBodyCodec`:
 
 # Broker support
 
-Every broker below runs in the integration suite on each push — the matrix says what is **verified**, not what ought to work. ✅ verified · ⚠️ works with a caveat · ❌ not usable.
+Every broker below runs in the integration suite — the matrix says what is **verified**, not what ought to work. ✅ verified · ⚠️ works with a caveat · ❌ not usable · — not verified.
 
-| | RabbitMQ 4.x | Apache Artemis | Qpid Broker-J |
-|---|---|---|---|
-| **Integration suite** | 18 / 18 scenarios | 18 / 18 | 18 / 18 |
-| `emit()` + `@Consume` | ✅ | ✅ | ✅ |
-| [`emitConfirmed()`](#confirmed-publish--emitconfirmed) | ✅ | ✅ | ✅ |
-| [`send()` request / reply](#request--reply--opt-in) | ✅ stream reply queue | ✅ multicast reply address | ✅ fanout reply exchange |
-| `@Subscribe` fan-out | ✅ stream queue, offset `next` | ✅ multicast address | ✅ fanout exchange |
-| [Durable subscription](#durable-subscription--subscribeaddress--durable-) | ⚠️ a queue per subscriber + `@Consume` | ✅ multicast address | ✅ fanout exchange |
-| [Selector](#selector--subscribeaddress--selector---consumeaddress--selector-) | ⚠️ `@Subscribe` only (stream, SQL filter) | ✅ JMS selector | ✅ JMS selector |
-| [Large message (4 MiB)](#large-messages) | ✅ | ✅ | ✅ |
-| [TLS (`amqps://`)](#tls--tls) | ✅ | ✅ | ✅ |
-| [SASL EXTERNAL](#client-certificate-authentication--saslmechanism-external) | ✅ | ✅ | ✅ |
-| [Retry (`maxDelivery`)](#retry--dlq--opt-in) | ✅ | ✅ | ✅ |
-| [DLQ (`dlq: true`)](#retry--dlq--opt-in) | ✅ via DLX | ✅ via `dead-letter-address` | ⚠️ needs `maximumDeliveryAttempts` |
-| Missing destination | link attach fails → `unsent` | link attach fails → `unsent` (auto-creation off) | link attach fails → `unsent` |
-| Address scheme | `/queues/<name>` added automatically | bare names | bare names |
-| [Topology manifest](https://softwarity.github.io/nestjs-amqp/#/broker-topology) | JSON | XML | JSON |
+RabbitMQ, Artemis and Qpid run on each push. Kalahari runs when an image is supplied (`AMQP_KALAHARI_URL`, see `integration/specs/kalahari.spec.ts`): its image is not public, so it stays out of CI.
 
-Scenario count per broker: the 10 core ones, retry exhausted at exactly `maxDelivery` (4b), and the external-subscriber set — `send()` across two instances, durable subscription, selector, large message, TLS, SASL EXTERNAL and an untrusted certificate refused.
+| | RabbitMQ 4.x | Apache Artemis | Qpid Broker-J | Kalahari |
+|---|---|---|---|---|
+| **Integration suite** | 21 / 21 scenarios | 21 / 21 | 21 / 21 | 10 / 10 |
+| `emit()` + `@Consume` | ✅ | ✅ | ✅ | ✅ |
+| [`emitConfirmed()`](#confirmed-publish--emitconfirmed) | ✅ | ✅ | ✅ | ✅ |
+| [`send()` request / reply](#request--reply--opt-in) | ✅ stream reply queue | ✅ multicast reply address | ✅ fanout reply exchange | ✅ multicast reply address |
+| `@Subscribe` fan-out | ✅ stream queue, offset `next` | ✅ multicast address | ✅ fanout exchange | ✅ multicast address |
+| [Durable subscription](#durable-subscription--subscribeaddress--durable-) | ⚠️ a queue per subscriber + `@Consume` | ✅ multicast address | ✅ fanout exchange | — |
+| [Selector](#selector--subscribeaddress--selector---consumeaddress--selector-) | ⚠️ `@Subscribe` only (stream, SQL filter) | ✅ JMS selector | ✅ JMS selector | ✅ JMS selector, with `JSONPATH` / `XPATH` on the body |
+| [Raw bodies](#raw-bodies--text-xml-bytes) (XML as text, in a data section, bytes) | ✅ | ✅ | ✅ | ✅ |
+| [AMQP filters](#amqp-filters--subscribeaddress--filter-): properties, application properties, SQL | ⚠️ stream only; not an SQL filter and property filters on one link | ❌ not applied → consumer stopped | ❌ not applied → consumer stopped | ✅ all, with a selector |
+| [No-local](#amqp-filters--subscribeaddress--filter-) | ❌ not applied → consumer stopped | ⚠️ "local" = same container id | ✅ | ✅ |
+| Refused filter (`amqp:invalid-field`) surfaced | — | — | — | ✅ |
+| [Large message (4 MiB)](#large-messages) | ✅ | ✅ | ✅ | — |
+| [TLS (`amqps://`)](#tls--tls) | ✅ | ✅ | ✅ | — |
+| [SASL EXTERNAL](#client-certificate-authentication--saslmechanism-external) | ✅ | ✅ | ✅ | — |
+| [Retry (`maxDelivery`)](#retry--dlq--opt-in) | ✅ | ✅ | ✅ | — |
+| [DLQ (`dlq: true`)](#retry--dlq--opt-in) | ✅ via DLX | ✅ via `dead-letter-address` | ⚠️ needs `maximumDeliveryAttempts` | — |
+| Missing destination | link attach fails → `unsent` | link attach fails → `unsent` (auto-creation off) | link attach fails → `unsent` | — |
+| Address scheme | `/queues/<name>` added automatically | bare names | bare names | bare names |
+| [Topology manifest](https://softwarity.github.io/nestjs-amqp/#/broker-topology) | JSON | XML | JSON | — |
+
+Scenario count per broker: the 10 core ones, retry exhausted at exactly `maxDelivery` (4b), the external-subscriber set — `send()` across two instances, durable subscription, selector, large message, TLS, SASL EXTERNAL and an untrusted certificate refused — then raw bodies (17), the AMQP filters (18, RabbitMQ and Kalahari), no-local (19, Artemis, Qpid and Kalahari) and a filter the broker does not apply or refuses (20). Kalahari's spec runs the core scenarios it shares with the others (1, 2, 3, 6, 11, 13) and 17 to 20, body selectors included.
 
 ### Reading the caveats
 
 - **Broadcast destinations.** `send()` and `@Subscribe` assume a destination where every instance sees every message and keeps its own: a RabbitMQ stream, an Artemis **multicast** address, a Qpid **fanout exchange** (a receiver attaching to an exchange gets a queue of its own). Declare the reply address that way too. On a plain queue, messages are competing-consumed: a second instance can swallow a reply meant for the first — which then times out — and only one subscriber gets each broadcast.
 - **Durable subscriptions on RabbitMQ.** A stream does not track a subscriber's position over AMQP 1.0, so `durable` cannot hold what was published while the subscriber was away (the library warns at attach). The RabbitMQ way is a queue per subscriber bound to an exchange, consumed with `@Consume` — that is what the RabbitMQ scenario verifies.
-- **Selectors on RabbitMQ.** RabbitMQ filters on stream queues only, with its AMQP SQL filter. On a quorum queue it echoes the filter back and then ignores it, so the library refuses a selector on `@Consume` there rather than hand the handler every message. Artemis and Qpid apply JMS selectors on any receiver.
+- **Selectors and filters on RabbitMQ.** RabbitMQ filters on stream queues only, with the AMQP filter expressions (a selector goes as its SQL filter). On a quorum queue it echoes a filter back and then ignores it, so the library refuses a selector or a content filter on `@Consume` there rather than hand the handler every message. On one link it does not take an SQL filter — or a selector — beside property filters: it leaves the SQL one out of its attach, and the library stops the consumer. Artemis and Qpid apply JMS selectors on any receiver, and do not implement the AMQP filter expressions.
+- **No-local on Artemis** leaves out the messages of every connection with the consumer's **container id** — the broker `name`, which all the instances of a service share — not only those of its own connection. Kalahari goes by the connection.
 - **DLQ on Qpid.** Qpid answers a `rejected` outcome by redelivering the message, not by routing it to the alternate binding. Set the queue's `maximumDeliveryAttempts` to the consumer's `maxDelivery`: the library rejects on the last attempt and Qpid's own limit, reached on that same delivery, dead-letters it.
 - **Missing destination on Artemis** is a policy choice. The image's default configuration has `auto-create-queues = true`: a publish to an address that doesn't exist *creates* it and comes back `accepted`. With auto-creation off — as in the integration suite — the attach fails with `amqp:not-found`, like RabbitMQ and Qpid. In every case, a confirmation means *the broker took the message*, never *a consumer is listening*.
 - **Artemis' own attempt limit.** Keep `max-delivery-attempts` above the consumer's `maxDelivery`, so that the library's retry policy decides and `dlq: true` is what dead-letters.

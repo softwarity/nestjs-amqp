@@ -65,6 +65,16 @@
       "name": "integ.tls",
       "type": "standard",
       "durable": true
+    },
+    {
+      "name": "integ.raw-text",
+      "type": "standard",
+      "durable": true
+    },
+    {
+      "name": "integ.raw-binary",
+      "type": "standard",
+      "durable": true
     }
   ],
   "exchanges": [
@@ -85,6 +95,11 @@
     },
     {
       "name": "integ.durable-topic",
+      "type": "fanout",
+      "durable": true
+    },
+    {
+      "name": "integ.filters",
       "type": "fanout",
       "durable": true
     }

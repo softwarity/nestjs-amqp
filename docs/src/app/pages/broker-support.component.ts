@@ -8,13 +8,14 @@ import { RouterLink } from '@angular/router';
     <h2>Broker support</h2>
 
     <p>
-      Three brokers run in the integration suite on every push. This matrix says what is
-      <strong>verified</strong> there — not what ought to work by reading the AMQP 1.0 spec.
+      RabbitMQ, Artemis and Qpid Broker-J run in the integration suite on every push; Kalahari runs
+      when an image is supplied (its image is not public, so it stays out of CI). This matrix says what
+      is <strong>verified</strong> there — not what ought to work by reading the AMQP 1.0 spec.
     </p>
 
     <p>
       <strong>✅</strong> verified &nbsp;·&nbsp; <strong>⚠️</strong> works with a caveat
-      &nbsp;·&nbsp; <strong>❌</strong> not usable
+      &nbsp;·&nbsp; <strong>❌</strong> not usable &nbsp;·&nbsp; <strong>—</strong> not verified
     </p>
 
     <table>
@@ -24,17 +25,20 @@ import { RouterLink } from '@angular/router';
           <th>RabbitMQ 4.x</th>
           <th>Apache Artemis</th>
           <th>Qpid Broker-J</th>
+          <th>Kalahari</th>
         </tr>
       </thead>
       <tbody>
         <tr>
           <td><strong>Integration suite</strong></td>
-          <td>18 / 18 scenarios</td>
-          <td>18 / 18</td>
-          <td>18 / 18</td>
+          <td>21 / 21 scenarios</td>
+          <td>21 / 21</td>
+          <td>21 / 21</td>
+          <td>10 / 10</td>
         </tr>
         <tr>
           <td><code>emit()</code> + <code>&#64;Consume</code></td>
+          <td>✅</td>
           <td>✅</td>
           <td>✅</td>
           <td>✅</td>
@@ -44,70 +48,110 @@ import { RouterLink } from '@angular/router';
           <td>✅</td>
           <td>✅</td>
           <td>✅</td>
+          <td>✅</td>
         </tr>
         <tr>
           <td><a routerLink="/request-reply"><code>send()</code> request / reply</a></td>
           <td>✅ stream reply queue</td>
           <td>✅ multicast reply address</td>
           <td>✅ fanout reply exchange</td>
+          <td>✅ multicast reply address</td>
         </tr>
         <tr>
           <td><a routerLink="/consumers"><code>&#64;Subscribe</code> fan-out</a></td>
           <td>✅ stream queue, offset <code>next</code></td>
           <td>✅ multicast address</td>
           <td>✅ fanout exchange</td>
+          <td>✅ multicast address</td>
         </tr>
         <tr>
           <td><a routerLink="/consumers">Durable subscription</a></td>
           <td>⚠️ a queue per subscriber + <code>&#64;Consume</code></td>
           <td>✅ multicast address</td>
           <td>✅ fanout exchange</td>
+          <td>—</td>
         </tr>
         <tr>
-          <td><a routerLink="/consumers">Selector</a></td>
+          <td><a routerLink="/filters">Selector</a></td>
           <td>⚠️ <code>&#64;Subscribe</code> only (stream, SQL filter)</td>
           <td>✅ JMS selector</td>
           <td>✅ JMS selector</td>
+          <td>✅ JMS selector, with <code>JSONPATH</code> / <code>XPATH</code> on the body</td>
+        </tr>
+        <tr>
+          <td><a routerLink="/raw-bodies">Raw bodies</a> (XML as text, in a data section, bytes)</td>
+          <td>✅</td>
+          <td>✅</td>
+          <td>✅</td>
+          <td>✅</td>
+        </tr>
+        <tr>
+          <td><a routerLink="/filters">AMQP filters</a>: properties, application properties, SQL</td>
+          <td>⚠️ stream only; not an SQL filter beside property filters</td>
+          <td>❌ not applied &rarr; consumer stopped</td>
+          <td>❌ not applied &rarr; consumer stopped</td>
+          <td>✅ all, with a selector</td>
+        </tr>
+        <tr>
+          <td><a routerLink="/filters">No-local</a></td>
+          <td>❌ not applied &rarr; consumer stopped</td>
+          <td>⚠️ "local" = same container id</td>
+          <td>✅</td>
+          <td>✅</td>
+        </tr>
+        <tr>
+          <td>Refused filter (<code>amqp:invalid-field</code>) surfaced</td>
+          <td>—</td>
+          <td>—</td>
+          <td>—</td>
+          <td>✅</td>
         </tr>
         <tr>
           <td>Large message (4 MiB)</td>
           <td>✅</td>
           <td>✅</td>
           <td>✅</td>
+          <td>—</td>
         </tr>
         <tr>
           <td><a routerLink="/configuration">TLS (<code>amqps://</code>)</a></td>
           <td>✅</td>
           <td>✅</td>
           <td>✅</td>
+          <td>—</td>
         </tr>
         <tr>
           <td><a routerLink="/configuration">SASL EXTERNAL</a></td>
           <td>✅</td>
           <td>✅</td>
           <td>✅</td>
+          <td>—</td>
         </tr>
         <tr>
           <td><a routerLink="/retry-and-dlq">Retry (<code>maxDelivery</code>)</a></td>
           <td>✅</td>
           <td>✅</td>
           <td>✅</td>
+          <td>—</td>
         </tr>
         <tr>
           <td><a routerLink="/retry-and-dlq">DLQ (<code>dlq: true</code>)</a></td>
           <td>✅ via DLX</td>
           <td>✅ via <code>dead-letter-address</code></td>
           <td>⚠️ needs <code>maximumDeliveryAttempts</code></td>
+          <td>—</td>
         </tr>
         <tr>
           <td>Missing destination</td>
           <td>link attach fails &rarr; <code>unsent</code></td>
           <td>link attach fails &rarr; <code>unsent</code> (auto-creation off)</td>
           <td>link attach fails &rarr; <code>unsent</code></td>
+          <td>—</td>
         </tr>
         <tr>
           <td>Address scheme</td>
           <td><code>/queues/&lt;name&gt;</code> added automatically</td>
+          <td>bare names</td>
           <td>bare names</td>
           <td>bare names</td>
         </tr>
@@ -116,14 +160,18 @@ import { RouterLink } from '@angular/router';
           <td>JSON</td>
           <td>XML</td>
           <td>JSON</td>
+          <td>—</td>
         </tr>
       </tbody>
     </table>
 
     <p>
       Scenario count per broker: the 10 core ones, retry exhausted at exactly <code>maxDelivery</code>,
-      and the external-subscriber set — <code>send()</code> across two instances, durable subscription,
-      selector, large message, TLS, SASL EXTERNAL and an untrusted certificate refused.
+      the external-subscriber set — <code>send()</code> across two instances, durable subscription,
+      selector, large message, TLS, SASL EXTERNAL and an untrusted certificate refused — then raw
+      bodies, the AMQP filters (RabbitMQ, Kalahari), no-local (Artemis, Qpid, Kalahari) and a filter
+      the broker does not apply or refuses. Kalahari's spec runs the core scenarios it shares with the
+      others and the raw-body and filter ones, body selectors included.
     </p>
 
     <h3>Reading the caveats</h3>
@@ -150,10 +198,12 @@ import { RouterLink } from '@angular/router';
     </p>
 
     <p>
-      RabbitMQ filters on stream queues only, with its AMQP SQL filter. On a quorum queue it echoes the
-      filter back and then ignores it — measured on 4.4 — so the library refuses a selector on
-      <code>&#64;Consume</code> there rather than hand the handler every message. Artemis and Qpid apply
-      JMS selectors on any receiver.
+      RabbitMQ filters on stream queues only, with the AMQP filter expressions (a selector goes as its
+      SQL filter). On a quorum queue it echoes a filter back and then ignores it — measured on 4.4 — so
+      the library refuses a selector or a content filter on <code>&#64;Consume</code> there rather than
+      hand the handler every message. On one link it leaves an SQL filter out of its attach when
+      property filters come with it, and the library stops that consumer. Artemis and Qpid apply JMS
+      selectors on any receiver, and not the AMQP filter expressions.
     </p>
 
     <div class="callout warn">
@@ -192,8 +242,10 @@ import { RouterLink } from '@angular/router';
       recognise: bare addresses, no vendor filter, and a plain-text
       <a routerLink="/broker-topology">topology manifest</a>. Publishing, consuming and delivery
       verdicts are core protocol and should work; retry and DLQ depend on the peer tracking
-      <code>delivery-count</code>, and a selector on the peer implementing the JMS selector filter. Nothing beyond the three brokers here is
-      covered by the suite, so treat it as untested rather than unsupported.
+      <code>delivery-count</code>, and a selector or a filter on the peer implementing it — the
+      library checks the peer's attach, so one it ignores stops the consumer rather than passing
+      everything. Nothing beyond the brokers here is covered by the suite, so treat it as untested
+      rather than unsupported.
     </p>
 
     <h3>Running the suite yourself</h3>

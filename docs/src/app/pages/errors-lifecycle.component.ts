@@ -39,6 +39,15 @@ import { CodeComponent } from '../code/code.component';
             condition, rather than waiting out its timeout.</td>
         </tr>
         <tr>
+          <td><code>AmqpFilterError</code></td>
+          <td>A consumer stopped because the broker does not apply its <code>selector</code> /
+            <code>filter</code>: <code>reason</code> <code>'not-applied'</code> (left out of the attach;
+            <code>filters</code> names them), <code>'refused'</code> (<code>amqp:invalid-field</code>, with
+            <code>condition</code> / <code>description</code>) or <code>'unsupported'</code> (a filter on
+            a RabbitMQ queue that is not a stream). Extends <code>AmqpConnectionError</code>; logged at
+            error level. See <a routerLink="/filters">Selectors &amp; filters</a>.</td>
+        </tr>
+        <tr>
           <td><code>AmqpTimeoutError</code></td>
           <td><code>send()</code> Observable when no reply arrives in time. Carries <code>address</code>,
             <code>correlationId</code>, <code>timeoutMs</code>.</td>

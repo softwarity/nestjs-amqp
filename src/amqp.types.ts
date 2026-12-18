@@ -27,6 +27,104 @@ export type RetryPolicy =
   | { readonly kind: 'fixed'; readonly delayMs: number }
   | { readonly kind: 'exponential'; readonly initialMs: number; readonly multiplier: number; readonly maxMs: number };
 
+/**
+ * How a message body goes on the wire, and how a handler receives it.
+ *
+ *   - `'json'` (the default) — the broker's body codec: an AMQP string holding
+ *     JSON on the way out ({@link JsonBodyCodec} unless `bodyCodec` replaces
+ *     it), the decoded value on the way in.
+ *   - `'text'` — a string, as it is. Sent as an AMQP string (`amqp-value`, a
+ *     JMS `TextMessage`); received from an AMQP string, or from `data`
+ *     sections read as UTF-8. Nothing is parsed or escaped: an XML document,
+ *     CSV, a JSON text you want untouched.
+ *   - `'binary'` — bytes, as they are. Sent as one `data` section (a JMS
+ *     `BytesMessage`) from a `Buffer`, a `Uint8Array`, an `ArrayBuffer` or a
+ *     string (UTF-8); received as a `Buffer`, from `data` sections (joined) or
+ *     from an AMQP string or binary value.
+ *
+ * Text in a `data` section — what most non-JMS clients send, and what a broker
+ * reads as XML or JSON by its content type — is `'binary'` with a
+ * `contentType`: `{ format: 'binary', contentType: 'application/xml' }`.
+ */
+export type AmqpBodyFormat = 'json' | 'text' | 'binary';
+
+/** Body options of a publish — per call (`emit`, `emitConfirmed`, `send`) or
+ *  as the defaults of a destination (`@AmqpQueue`, `@AmqpTopic`,
+ *  `AmqpDestinations`). A per-call value overrides the destination's. */
+export interface AmqpBodyOptions {
+  /** How the payload is written on the wire. Default `'json'`. See
+   *  {@link AmqpBodyFormat}. */
+  readonly format?: AmqpBodyFormat;
+  /** Shorthand for `properties.content_type` — `'application/xml'`,
+   *  `'text/plain; charset=utf-8'`, … An explicit `properties.content_type`
+   *  wins over it. */
+  readonly contentType?: string;
+}
+
+/** Options of `@AmqpQueue` / `@AmqpTopic` / `AmqpDestinations.queue|topic`:
+ *  the body defaults of every publish through that handle. */
+export type AmqpDestinationOptions = AmqpBodyOptions;
+
+/**
+ * Value a property filter compares with. A string may carry the `&p:` (prefix)
+ * or `&s:` (suffix) modifier of the AMQP filter expressions:
+ * `{ subject: '&p:orders.' }` matches every subject starting with `orders.`.
+ * `null` matches a property whatever its value.
+ */
+export type AmqpFilterValue = string | number | boolean | Date | Buffer | null;
+
+/**
+ * Standard properties an `amqp:properties-filter` matches on, by their names
+ * in `MessageProperties` (`message_id`, `content_type`, …). They go on the
+ * wire under their AMQP names (`message-id`, `content-type`, …) and with the
+ * type the field has: `content_type` / `content_encoding` as symbols,
+ * `creation_time` / `absolute_expiry_time` as timestamps, `group_sequence` as
+ * an unsigned int, `user_id` as binary.
+ */
+export type AmqpPropertiesFilter = {
+  readonly [K in keyof MessageProperties]?: AmqpFilterValue;
+};
+
+/**
+ * AMQP filters on a consumer's link, besides `selector`: the broker evaluates
+ * them and delivers only the messages that pass **every** filter given (AND),
+ * the selector included. Kalahari implements all four; see the broker matrix
+ * in the README for the others.
+ *
+ * ```ts
+ * @Subscribe('orders', {
+ *   filter: {
+ *     properties: { subject: '&p:order.' },                  // amqp:properties-filter
+ *     applicationProperties: { region: 'emea' },            // amqp:application-properties-filter
+ *     sql: "h.priority > 4 AND p.content_type = 'application/xml'", // amqp:sql-filter
+ *     noLocal: true,                                        // apache.org:no-local-filter:list
+ *   },
+ * })
+ * ```
+ *
+ * Like a selector, every filter must come back in the broker's attach: one it
+ * leaves out is one it does not apply, and the consumer is stopped with an
+ * `AmqpFilterError` rather than fed unfiltered messages. A filter the broker
+ * refuses (`amqp:invalid-field`: a syntax error, a wrong type) stops it the
+ * same way, with the broker's description.
+ */
+export interface AmqpFilters {
+  /** `amqp:properties-filter` (`0x173`): equality on the standard properties,
+   *  with `&p:` prefix and `&s:` suffix matching on strings. */
+  readonly properties?: AmqpPropertiesFilter;
+  /** `amqp:application-properties-filter` (`0x174`): equality on application
+   *  properties, `&p:` / `&s:` on strings. */
+  readonly applicationProperties?: Readonly<Record<string, AmqpFilterValue>>;
+  /** `amqp:sql-filter` (`0x120`): the AMQP SQL dialect — `h.` names the
+   *  header (`h.priority`), `p.` the properties (`p.subject`), anything else
+   *  an application property. */
+  readonly sql?: string;
+  /** `apache.org:no-local-filter:list`: leave out the messages published on
+   *  this consumer's own connection — an instance does not hear its own
+   *  broadcasts. */
+  readonly noLocal?: boolean;
+}
+
 /** Options for `@Consume(address, brokerName?, opts?)` — work-queue semantics
  *  (competing consumers, one message processed by exactly one consumer). */
 export interface ConsumeOptions {
@@ -61,6 +159,19 @@ export interface ConsumeOptions {
    * `@Subscribe` (a stream) and refused on `@Consume`.
    */
   readonly selector?: string;
+  /**
+   * How the handler receives the body. Default `'json'` (the broker's codec);
+   * `'text'` hands it the body as a string, untouched, `'binary'` as a
+   * `Buffer`. See {@link AmqpBodyFormat}. `@AmqpBody(format)` overrides it
+   * for one parameter.
+   */
+  readonly format?: AmqpBodyFormat;
+  /**
+   * AMQP filters on the link, applied together with `selector` (AND): on the
+   * standard properties, on application properties, an SQL expression, and
+   * no-local. See {@link AmqpFilters}.
+   */
+  readonly filter?: AmqpFilters;
 }
 
 /** Options for `@Subscribe(address, brokerName?, opts?)` — topic / broadcast
@@ -90,6 +201,19 @@ export interface SubscribeOptions {
    * `@Subscribe` (a stream) and refused on `@Consume`.
    */
   readonly selector?: string;
+  /**
+   * How the handler receives the body. Default `'json'` (the broker's codec);
+   * `'text'` hands it the body as a string, untouched, `'binary'` as a
+   * `Buffer`. See {@link AmqpBodyFormat}. `@AmqpBody(format)` overrides it
+   * for one parameter.
+   */
+  readonly format?: AmqpBodyFormat;
+  /**
+   * AMQP filters on the link, applied together with `selector` (AND): on the
+   * standard properties, on application properties, an SQL expression, and
+   * no-local. See {@link AmqpFilters}.
+   */
+  readonly filter?: AmqpFilters;
   /**
    * Make the subscription **durable**, under this name: the broker keeps it —
    * and keeps queueing for it — while the subscriber is away, and hands the
@@ -131,6 +255,10 @@ export interface ResolvedConsumerOptions {
   /** Durable subscription name, see {@link SubscribeOptions.durable}.
    *  `@Subscribe` only. */
   readonly durable?: string;
+  /** How the handler receives the body, see {@link ConsumeOptions.format}. */
+  readonly format?: AmqpBodyFormat;
+  /** AMQP filters on the link, see {@link ConsumeOptions.filter}. */
+  readonly filter?: AmqpFilters;
 }
 
 /** What `@Consume` / `@Subscribe` records on the method via
@@ -146,7 +274,7 @@ export interface ConsumerMetadata {
 }
 
 /** Options accepted by publishers' `send()`. */
-export interface SendOptions {
+export interface SendOptions extends AmqpBodyOptions {
   /** Override the configured default for this call. */
   readonly timeoutMs?: number;
   /** Extra AMQP message properties (subject, content_type, …). `reply_to` and
@@ -157,7 +285,7 @@ export interface SendOptions {
 }
 
 /** Options accepted by publishers' `emit()`. */
-export interface EmitOptions {
+export interface EmitOptions extends AmqpBodyOptions {
   readonly properties?: MessageProperties;
   readonly applicationProperties?: Record<string, unknown>;
 }
@@ -197,4 +325,7 @@ export interface AmqpParamMeta {
   readonly kind: AmqpParamKind;
   /** Optional key for `@AmqpProperty(name)` / `@AmqpAppProperty(name)`. */
   readonly key?: string;
+  /** `@AmqpBody(format)`: overrides the consumer's `format` for this
+   *  parameter. */
+  readonly format?: AmqpBodyFormat;
 }

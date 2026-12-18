@@ -2,6 +2,30 @@
 
 ## NEXT RELEASE
 
+### Changes
+
+- **Raw bodies — `format: 'text' | 'binary'`.** A string or bytes go on the wire as they are, and reach the handler the same way. JSON stays the default, and nothing changes for code that does not ask.
+  - **Sending**, per call (`emit`, `emitConfirmed`, `send`) or as the defaults of a destination (`@AmqpQueue('invoices', { format: 'text', contentType: 'application/xml' })`, the same on `@AmqpTopic` and `AmqpDestinations.queue|topic`). `'text'` sends the string as an AMQP string (a JMS `TextMessage`), and `'binary'` sends one `data` section from a `Buffer`, a `Uint8Array`, an `ArrayBuffer` or a string. `contentType` is a shorthand for `properties.content_type`. An XML document no longer needs a custom codec.
+  - **Receiving**, per consumer (`@Consume(address, { format: 'text' })`) or per parameter (`@AmqpBody('binary')`). `'text'` hands over the string untouched, from an AMQP string or from `data` sections read as UTF-8. `'binary'` hands over a `Buffer`.
+  - A payload that does not fit its format is refused where it is published. A body that cannot be read as asked fails the message through the consumer's error policy.
+
+- **AMQP filters on consumers — `filter: { properties, applicationProperties, sql, noLocal }`**, on `@Consume` and `@Subscribe`, beside `selector`. They map to `amqp:properties-filter` (`0x173`), `amqp:application-properties-filter` (`0x174`), `amqp:sql-filter` (`0x120`) and `apache.org:no-local-filter:list`. Property filters take the `&p:` prefix and `&s:` suffix modifiers. Every filter on a link applies together, the selector included (AND). Typos are refused when the class is declared: an unknown option or property, a value of the wrong type, an empty map.
+
+- **A filter the broker does not apply stops the consumer, with a new `AmqpFilterError`** (it extends `AmqpConnectionError`). Its `reason` is `'not-applied'` when the filter is missing from the broker's attach (`filters` names the missing ones), `'refused'` for `amqp:invalid-field`, with the broker's `condition` and `description`, and `'unsupported'` for a filter on a RabbitMQ queue that is not a stream. The selector check of 1.3.2 now covers every filter. A consumer whose filters the broker accepts logs the ones it applies.
+
+  A refusing broker attaches with a null source before it detaches with the reason, and rhea hands that null over as a typed object. The refusal used to read as an attach without filters. It is now reported with the broker's own words.
+
+- **Integration suite: Kalahari, and 3 more scenarios per broker.** Scenario 17 covers raw bodies on every broker: XML as text and in a data section, every byte value, JSON in a data section. Scenario 18 covers the AMQP filters on RabbitMQ (stream) and Kalahari. Scenario 19 covers no-local on Artemis, Qpid and Kalahari. Scenario 20 covers a filter the broker does not apply. RabbitMQ, Artemis and Qpid now run 21 scenarios each. Kalahari runs 10, with every filter and `JSONPATH` / `XPATH` selectors on JSON and XML bodies. Its image is not public, so its spec runs only when `AMQP_KALAHARI_URL` is set, and stays out of CI.
+
+  Measured along the way:
+  - RabbitMQ does not take an SQL filter (a selector is one) beside property filters on one link. It leaves the SQL filter out of its attach, and the consumer is stopped.
+  - Artemis decides what is "local" by the connection's container id, which is the broker `name` that every instance of a service shares.
+
+### Fixes
+
+- **A JSON body in `data` sections reached the handler as rhea's section object.** That is how Go, .NET or Python clients usually send JSON. The default codec now reads it.
+- **A body the codec could not decode was thrown at rhea instead of failing the message.** The delivery was never settled. Decoding now runs inside the handler's error policy.
+
 ---
 
 ## 1.3.2

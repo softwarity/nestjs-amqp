@@ -1,5 +1,6 @@
 import type { DeliveryRejectError, MessageHeader, MessageProperties } from 'rhea';
-import type { AmqpParamKind, AmqpParamMeta } from './amqp.types';
+import type { AmqpBodyFormat, AmqpParamKind, AmqpParamMeta } from './amqp.types';
+import { isBodyFormat } from './body-format';
 
 /** Metadata key holding the per-parameter array of `AmqpParamMeta` on a
  *  `@Consume` / `@Subscribe` method. Indexed by parameter position. */
@@ -37,17 +38,37 @@ export interface AmqpContext {
   reject(error?: DeliveryRejectError): void;
 }
 
-function paramDecorator(kind: AmqpParamKind, key?: string): ParameterDecorator {
+function paramDecorator(kind: AmqpParamKind, key?: string, format?: AmqpBodyFormat): ParameterDecorator {
   return (target, propertyKey, parameterIndex) => {
     if (propertyKey === undefined) return;
     const existing = (Reflect.getMetadata(AMQP_PARAMS_METADATA, target, propertyKey) ?? []) as AmqpParamMeta[];
-    existing[parameterIndex] = { kind, key };
+    existing[parameterIndex] = { kind, key, ...(format !== undefined && { format }) };
     Reflect.defineMetadata(AMQP_PARAMS_METADATA, existing, target, propertyKey);
   };
 }
 
-/** Inject the JSON-decoded message body. */
-export const AmqpBody = (): ParameterDecorator => paramDecorator('BODY');
+/**
+ * Inject the message body — decoded the way the consumer's `format` says
+ * (JSON by default), or the way `format` says for this parameter:
+ *
+ * ```ts
+ * @Subscribe('orders')
+ * onOrder(@AmqpBody('text') xml: string, @AmqpProperty('content_type') type?: string) { … }
+ *
+ * @Consume('images')
+ * onImage(@AmqpBody('binary') png: Buffer) { … }
+ * ```
+ *
+ * `'text'` is the body as a string, untouched — an AMQP string as it is,
+ * `data` sections read as UTF-8; `'binary'` is the bytes, as a `Buffer`.
+ * See {@link AmqpBodyFormat}.
+ */
+export const AmqpBody = (format?: AmqpBodyFormat): ParameterDecorator => {
+  if (format !== undefined && !isBodyFormat(format)) {
+    throw new Error(`@AmqpBody('${String(format)}'): unknown body format (expected 'json', 'text' or 'binary').`);
+  }
+  return paramDecorator('BODY', undefined, format);
+};
 
 /** Inject the address the `@Consume` / `@Subscribe` was bound to (useful for
  *  multi-route handlers or logging). */

@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { Type } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { firstValueFrom, filter, type Observable } from 'rxjs';
-import { AmqpDestinations, AmqpModule, BrokerRegistry, type SingleBrokerOptions } from '../../src';
+import { AmqpDestinations, AmqpModule, type BrokerOptions, BrokerRegistry, type SingleBrokerOptions } from '../../src';
 import { collectNext } from './collect';
 import { received } from './test-state';
 import { waitForAllBrokersReady } from './wait-ready';
@@ -15,8 +15,10 @@ import { waitForAllBrokersReady } from './wait-ready';
  * broker.
  */
 
-/** Boot a separate application instance on one broker, with `handlers`. */
-export async function bootInstance(options: SingleBrokerOptions, handlers: Type[] = []): Promise<TestingModule> {
+/** Boot a separate application instance on one broker, with `handlers`.
+ *  The multi-broker form names the broker — and so the connection's
+ *  container id. */
+export async function bootInstance(options: SingleBrokerOptions | BrokerOptions[], handlers: Type[] = []): Promise<TestingModule> {
   const mod = await Test.createTestingModule({ imports: [AmqpModule.forRoot(options), ...handlers] }).compile();
   await mod.init();
   await waitForAllBrokersReady(mod);

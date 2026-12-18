@@ -3,7 +3,8 @@ import { ModuleRef } from '@nestjs/core';
 import type { Observable } from 'rxjs';
 import type { BrokerPublisher } from './broker-publisher';
 import type { BrokerRegistry } from './broker-registry';
-import type { EmitConfirmedOptions, EmitOptions, SendOptions } from './amqp.types';
+import type { AmqpBodyOptions, AmqpDestinationOptions, EmitConfirmedOptions, EmitOptions, SendOptions } from './amqp.types';
+import { isBodyFormat } from './body-format';
 
 // ---------------------------------------------------------------------------
 // Public types — co-located with their decorators so the barrel can re-export
@@ -84,18 +85,19 @@ class BoundAmqpQueue implements AmqpQueue<unknown> {
   constructor(
     private readonly publisher: BrokerPublisher,
     private readonly address: string,
+    private readonly defaults: AmqpDestinationOptions = {},
   ) {}
 
   send<TRes>(payload: unknown, options?: SendOptions): Observable<TRes> {
-    return this.publisher.send<TRes>(this.address, payload, options);
+    return this.publisher.send<TRes>(this.address, payload, withBodyDefaults(this.defaults, options));
   }
 
   emit(payload: unknown, options?: EmitOptions): boolean {
-    return this.publisher.emit(this.address, payload, options);
+    return this.publisher.emit(this.address, payload, withBodyDefaults(this.defaults, options));
   }
 
   emitConfirmed(payload: unknown, options?: EmitConfirmedOptions): Observable<void> {
-    return this.publisher.emitConfirmed(this.address, payload, options);
+    return this.publisher.emitConfirmed(this.address, payload, withBodyDefaults(this.defaults, options));
   }
 }
 
@@ -103,15 +105,56 @@ class BoundAmqpTopic implements AmqpTopic<unknown> {
   constructor(
     private readonly publisher: BrokerPublisher,
     private readonly address: string,
+    private readonly defaults: AmqpDestinationOptions = {},
   ) {}
 
   emit(payload: unknown, options?: EmitOptions): boolean {
-    return this.publisher.emit(this.address, payload, options);
+    return this.publisher.emit(this.address, payload, withBodyDefaults(this.defaults, options));
   }
 
   emitConfirmed(payload: unknown, options?: EmitConfirmedOptions): Observable<void> {
-    return this.publisher.emitConfirmed(this.address, payload, options);
+    return this.publisher.emitConfirmed(this.address, payload, withBodyDefaults(this.defaults, options));
   }
+}
+
+/** Internal — a destination's handles, bound to a publisher. Shared with
+ *  `AmqpDestinations`. */
+export function bindQueue<T>(publisher: BrokerPublisher, address: string, defaults?: AmqpDestinationOptions): AmqpQueue<T> {
+  return new BoundAmqpQueue(publisher, address, defaults) as AmqpQueue<T>;
+}
+
+/** Internal — see {@link bindQueue}. */
+export function bindTopic<T>(publisher: BrokerPublisher, address: string, defaults?: AmqpDestinationOptions): AmqpTopic<T> {
+  return new BoundAmqpTopic(publisher, address, defaults) as AmqpTopic<T>;
+}
+
+/** A call's options with the destination's body defaults filled in where the
+ *  call leaves them out. */
+function withBodyDefaults<O extends AmqpBodyOptions>(defaults: AmqpDestinationOptions, options: O | undefined): O | undefined {
+  if (defaults.format === undefined && defaults.contentType === undefined) return options;
+  const merged = { ...options } as O & { format?: AmqpBodyOptions['format']; contentType?: string };
+  if (merged.format === undefined && defaults.format !== undefined) merged.format = defaults.format;
+  if (merged.contentType === undefined && defaults.contentType !== undefined) merged.contentType = defaults.contentType;
+  return merged;
+}
+
+/** Internal — `(address, brokerName?, options?)` or `(address, options?)`,
+ *  checked: a typo in a format would otherwise fail at the first publish. */
+export function splitDestinationArgs(
+  where: string,
+  arg2: string | AmqpDestinationOptions | undefined,
+  arg3: AmqpDestinationOptions | undefined,
+): { brokerName: string | undefined; options: AmqpDestinationOptions | undefined } {
+  const split = typeof arg2 === 'string' ? { brokerName: arg2, options: arg3 } : { brokerName: undefined, options: arg2 };
+  const format = split.options?.format;
+  if (format !== undefined && !isBodyFormat(format)) {
+    throw new Error(`${where}: unknown body format '${String(format)}' (expected 'json', 'text' or 'binary').`);
+  }
+  const contentType = split.options?.contentType;
+  if (contentType !== undefined && (typeof contentType !== 'string' || contentType.trim().length === 0)) {
+    throw new Error(`${where}: contentType must be a non-empty string when set.`);
+  }
+  return split;
 }
 
 function resolvePublisher(decoratorName: string, address: string, brokerName: string | undefined): BrokerPublisher {
@@ -180,17 +223,27 @@ function unshadowAfterConstruction(target: object, propertyKey: string | symbol)
  *
  * @AmqpQueue('orders.create', 'primary')       // multi-broker setup
  * private readonly orders!: AmqpQueue<OrderBody>;
+ *
+ * @AmqpQueue('invoices', { format: 'text', contentType: 'application/xml' })
+ * private readonly invoices!: AmqpQueue<string>;  // XML documents, as they are
  * ```
+ *
+ * `options` sets the body defaults of every publish through the handle
+ * ({@link AmqpDestinationOptions}); a call's own `format` / `contentType`
+ * overrides them.
  *
  * For broadcast / pub-sub semantics, use {@link AmqpTopic} instead.
  */
-export function AmqpQueue(address: string, brokerName?: string): PropertyDecorator {
+export function AmqpQueue(address: string, brokerName?: string, options?: AmqpDestinationOptions): PropertyDecorator;
+export function AmqpQueue(address: string, options?: AmqpDestinationOptions): PropertyDecorator;
+export function AmqpQueue(address: string, arg2?: string | AmqpDestinationOptions, arg3?: AmqpDestinationOptions): PropertyDecorator {
+  const { brokerName, options } = splitDestinationArgs(`@AmqpQueue('${address}')`, arg2, arg3);
   return (target, propertyKey) => {
     Object.defineProperty(target, propertyKey, {
       configurable: true,
       enumerable: true,
       get(this: object): AmqpQueue<unknown> {
-        const handle = new BoundAmqpQueue(resolvePublisher('AmqpQueue', address, brokerName), address);
+        const handle = new BoundAmqpQueue(resolvePublisher('AmqpQueue', address, brokerName), address, options);
         Object.defineProperty(this, propertyKey, {
           value: handle,
           configurable: true,
@@ -217,17 +270,23 @@ export function AmqpQueue(address: string, brokerName?: string): PropertyDecorat
  *
  * @AmqpTopic('changes.bulletin', 'primary')       // multi-broker setup
  * private readonly changes!: AmqpTopic<BulletinChangedEvent>;
+ *
+ * @AmqpTopic('images', { format: 'binary', contentType: 'image/png' })
+ * private readonly images!: AmqpTopic<Buffer>;
  * ```
  *
  * For work-queue semantics, use {@link AmqpQueue} instead.
  */
-export function AmqpTopic(address: string, brokerName?: string): PropertyDecorator {
+export function AmqpTopic(address: string, brokerName?: string, options?: AmqpDestinationOptions): PropertyDecorator;
+export function AmqpTopic(address: string, options?: AmqpDestinationOptions): PropertyDecorator;
+export function AmqpTopic(address: string, arg2?: string | AmqpDestinationOptions, arg3?: AmqpDestinationOptions): PropertyDecorator {
+  const { brokerName, options } = splitDestinationArgs(`@AmqpTopic('${address}')`, arg2, arg3);
   return (target, propertyKey) => {
     Object.defineProperty(target, propertyKey, {
       configurable: true,
       enumerable: true,
       get(this: object): AmqpTopic<unknown> {
-        const handle = new BoundAmqpTopic(resolvePublisher('AmqpTopic', address, brokerName), address);
+        const handle = new BoundAmqpTopic(resolvePublisher('AmqpTopic', address, brokerName), address, options);
         Object.defineProperty(this, propertyKey, {
           value: handle,
           configurable: true,
