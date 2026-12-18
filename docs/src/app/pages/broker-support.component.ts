@@ -174,8 +174,7 @@ import { RouterLink } from '@angular/router';
           <td><a routerLink="/broker-topology">Kubernetes operator — topology</a></td>
           <td>Messaging Topology Operator: <code>Queue</code>, <code>Exchange</code>, <code>Binding</code>
             per service, in the manifest</td>
-          <td>the manifest's <code>broker.properties</code> lines in the broker resource's
-            <code>spec.brokerProperties</code>, broker-wide</td>
+          <td>no operator</td>
           <td>no operator</td>
           <td>Kalahari operator: <code>KalahariAddress</code>, <code>KalahariUser</code>,
             <code>KalahariPermission</code> per service, in the manifest</td>
