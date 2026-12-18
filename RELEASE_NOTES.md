@@ -11,6 +11,10 @@
 
   Like Artemis, Kalahari creates an unknown address by default, so a publish to a mistyped one is `accepted` and lost. Checked against Kalahari both ways: with `auto_create_addresses` / `auto_create_queues` off, the attach fails with `amqp:not-found` (`unsent`). The broker matrix and the missing-destination notes now say so.
 
+- **Docs: the topology stance said for what it is — a choice.** Destinations are declared broker-side, where they are reviewed, versioned and owned by one place, and a service needs no rights to create them. A missing one is reported (`amqp:not-found`, logged once, `unsent`), not papered over. README, getting started and the broker topology page now explain it that way instead of warning about it.
+
+- **Broker matrix: the Kalahari column filled in.** Kalahari's CI runs the 21 Artemis scenarios against it as well as its own 10. Durable subscription, large message, TLS, SASL EXTERNAL, retry and DLQ are now ✅ there instead of "not verified". The full set passed again locally, 31/31.
+
 ---
 
 ## 1.4.0

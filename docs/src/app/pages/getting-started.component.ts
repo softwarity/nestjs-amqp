@@ -37,8 +37,8 @@ import { CodeComponent } from '../code/code.component';
 
     <h3>2. Declare your queues and topics broker-side</h3>
     <p>
-      The library never declares topology at runtime — it only opens senders and receivers on destinations
-      that <strong>already exist</strong>. Declare whatever your service needs (one queue, ten queues,
+      Destinations are declared <strong>broker-side</strong>, not by the application — a deliberate
+      choice, explained on <a routerLink="/broker-topology">Broker topology</a>. Declare whatever your service needs (one queue, ten queues,
       mixed work-queues and broadcast streams — same exercise). With RabbitMQ 4.x via
       <code>definitions.json</code>:
     </p>

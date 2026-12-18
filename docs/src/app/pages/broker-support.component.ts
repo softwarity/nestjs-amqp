@@ -8,9 +8,10 @@ import { RouterLink } from '@angular/router';
     <h2>Broker support</h2>
 
     <p>
-      RabbitMQ, Artemis and Qpid Broker-J run in the integration suite on every push; Kalahari runs
-      when an image is supplied (its image is not public, so it stays out of CI). This matrix says what
-      is <strong>verified</strong> there — not what ought to work by reading the AMQP 1.0 spec.
+      RabbitMQ, Artemis and Qpid Broker-J run in the integration suite on every push. Kalahari's image
+      is not public, so it runs in Kalahari's own CI, against this repository's <code>main</code>: the 21
+      Artemis scenarios, pointed at Kalahari, plus the 10 of its own spec. This matrix says what is
+      <strong>verified</strong> there — not what ought to work by reading the AMQP 1.0 spec.
     </p>
 
     <p>
@@ -34,7 +35,7 @@ import { RouterLink } from '@angular/router';
           <td>21 / 21 scenarios</td>
           <td>21 / 21</td>
           <td>21 / 21</td>
-          <td>10 / 10</td>
+          <td>31 / 31 (the Artemis 21 + its own 10)</td>
         </tr>
         <tr>
           <td><code>emit()</code> + <code>&#64;Consume</code></td>
@@ -69,7 +70,7 @@ import { RouterLink } from '@angular/router';
           <td>⚠️ a queue per subscriber + <code>&#64;Consume</code></td>
           <td>✅ multicast address</td>
           <td>✅ fanout exchange</td>
-          <td>—</td>
+          <td>✅ multicast address</td>
         </tr>
         <tr>
           <td><a routerLink="/filters">Selector</a></td>
@@ -111,35 +112,35 @@ import { RouterLink } from '@angular/router';
           <td>✅</td>
           <td>✅</td>
           <td>✅</td>
-          <td>—</td>
+          <td>✅</td>
         </tr>
         <tr>
           <td><a routerLink="/configuration">TLS (<code>amqps://</code>)</a></td>
           <td>✅</td>
           <td>✅</td>
           <td>✅</td>
-          <td>—</td>
+          <td>✅</td>
         </tr>
         <tr>
           <td><a routerLink="/configuration">SASL EXTERNAL</a></td>
           <td>✅</td>
           <td>✅</td>
           <td>✅</td>
-          <td>—</td>
+          <td>✅</td>
         </tr>
         <tr>
           <td><a routerLink="/retry-and-dlq">Retry (<code>maxDelivery</code>)</a></td>
           <td>✅</td>
           <td>✅</td>
           <td>✅</td>
-          <td>—</td>
+          <td>✅</td>
         </tr>
         <tr>
           <td><a routerLink="/retry-and-dlq">DLQ (<code>dlq: true</code>)</a></td>
           <td>✅ via DLX</td>
           <td>✅ via <code>dead-letter-address</code></td>
           <td>⚠️ needs <code>maximumDeliveryAttempts</code></td>
-          <td>—</td>
+          <td>✅ via <code>dead_letter_address</code></td>
         </tr>
         <tr>
           <td>Missing destination</td>
@@ -170,8 +171,9 @@ import { RouterLink } from '@angular/router';
       the external-subscriber set — <code>send()</code> across two instances, durable subscription,
       selector, large message, TLS, SASL EXTERNAL and an untrusted certificate refused — then raw
       bodies, the AMQP filters (RabbitMQ, Kalahari), no-local (Artemis, Qpid, Kalahari) and a filter
-      the broker does not apply or refuses. Kalahari's spec runs the core scenarios it shares with the
-      others and the raw-body and filter ones, body selectors included.
+      the broker does not apply or refuses. Kalahari runs all of the Artemis ones — the last one then
+      checks that the filter <em>is</em> applied — and its own spec adds the AMQP filters, body
+      selectors (<code>JSONPATH</code>, <code>XPATH</code>) and a refused filter.
     </p>
 
     <h3>Reading the caveats</h3>

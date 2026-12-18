@@ -7,19 +7,33 @@ import { CodeComponent } from '../code/code.component';
   template: `
     <h2>Broker topology</h2>
 
-    <div class="callout danger">
-      <strong>⚠ Critical — this library never declares topology at runtime.</strong>
-      It opens senders and receivers on destinations that <em>must already exist</em> on the broker.
-      If a queue, stream, exchange, or binding is missing, the AMQP link is rejected with
-      <code>amqp:not-found</code> and the consumer silently does nothing (the connection itself stays
-      open). <strong>You must pre-declare every destination broker-side</strong> — typically via a
-      mounted definition file or an IaC / CLI script run at deployment time.
+    <div class="callout">
+      <strong>By design, the topology lives with the broker.</strong> The library opens senders and
+      receivers on destinations declared broker-side — in a definitions file, the broker's
+      configuration or an IaC script — and does not create them from the application.
     </div>
 
+    <p>Why it is done that way:</p>
+
+    <ul>
+      <li><strong>Reviewed and versioned.</strong> Queues, streams, exchanges, dead-letter wiring and
+        grants are infrastructure. Kept next to the broker, a change to them is a pull request like any
+        other, and every environment runs the same topology.</li>
+      <li><strong>One owner.</strong> Declared by each service at startup, the topology would be spread
+        over every service, and two versions of one service could disagree on a queue's arguments —
+        which most brokers cannot change once the queue exists.</li>
+      <li><strong>Least privilege.</strong> A service only needs to send and consume. It never holds the
+        rights to create, reconfigure or delete destinations on a shared broker.</li>
+    </ul>
+
     <p>
-      This is a deliberate design choice. Topology drift is the #1 source of subtle bugs in messaging
-      systems; treating the topology as code that lives next to the broker (and not in the application)
-      makes it reviewable, versionable, and reproducible across environments.
+      In practice, declare each destination before the service starts. One that is missing is reported,
+      not papered over: the broker refuses the link with <code>amqp:not-found</code>, the library logs it
+      once as an <code>ERROR</code> and does not retry, <code>send()</code> fails at once,
+      <code>emit()</code> returns <code>false</code> and <code>emitConfirmed()</code> errors with
+      <code>unsent</code>. On Artemis and Kalahari, turn auto-creation off to get a mistyped address
+      caught that way (below). The topology manifest, at the end of this page, writes the snippets
+      a service needs.
     </p>
 
     <h3>What you need to declare</h3>
@@ -591,8 +605,8 @@ acceptorConfigurations.amqpsext.params.securityDomain=cert</app-code>
     </div>
 
     <div class="callout warn">
-      <strong>Not a runtime declarator.</strong> The manifest is a <em>hint</em> the library writes for
-      you — declaring topology broker-side is still your job (or your IaC's). The manifest is meant to
+      <strong>Snippets to merge.</strong> The manifest says what your service expects; the topology
+      itself stays where it is declared — your broker configuration or IaC. The manifest is meant to
       be merged into your existing <code>definitions.json</code> / <code>broker.xml</code> / IaC
       scripts, not run as-is in prod.
     </div>

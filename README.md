@@ -15,13 +15,13 @@
 
 ---
 
-> ## ⚠ Read this before your first deploy
+> ## Topology lives with the broker — by design
 >
-> **This library does NOT create topology at runtime.** It opens senders and receivers on destinations that **must already exist** on the broker — queues, streams, exchanges, DLX bindings, the lot. Missing topology = silent failure (the AMQP link is rejected with `amqp:not-found`; the rest of the connection stays up and the app looks healthy).
+> The library opens senders and receivers on destinations declared **broker-side**; it does not create them from the application. That is a deliberate choice. Queues, streams, exchanges, dead-letter wiring and grants are infrastructure: kept next to the broker — a definitions file, a broker configuration, IaC — they are reviewed, versioned, and the same in every environment. Declared by each service at startup instead, the topology would be spread over every service, two versions of one service could disagree on a queue's arguments, and every service would need the broker rights to create and reconfigure destinations.
 >
-> Since 1.2.1 the library at least *names* the problem: a link the broker refuses for good (`amqp:not-found`, a permission denied) is reported once as an `ERROR` and not retried — `send()` then fails immediately, and a publish to a refused address returns `false` instead of pretending. It still cannot create anything for you.
+> In practice: declare each destination before the service starts. One that is missing is reported, not papered over — the broker refuses the link with `amqp:not-found`, the library logs it once as an `ERROR` and does not retry, `send()` fails at once, `emit()` returns `false` and `emitConfirmed()` errors with `unsent`. On Artemis and Kalahari, turn auto-creation off to get a mistyped address caught that way. `emitTopologyManifest: true` writes the snippets your service needs.
 >
-> Declare everything broker-side via a definitions file or an IaC script. Full examples for **RabbitMQ 4.x** (`definitions.json` + docker-compose), **Apache Artemis** (`broker.properties` / `broker.xml`), **Apache Qpid**, and **Kalahari** (`kalahari.toml`, or per service on Kubernetes with the Kalahari operator) live on the [doc site](https://softwarity.github.io/nestjs-amqp/#/broker-topology).
+> Full examples for **RabbitMQ 4.x** (`definitions.json` + docker-compose), **Apache Artemis** (`broker.properties` / `broker.xml`), **Apache Qpid**, and **Kalahari** (`kalahari.toml`, or per service on Kubernetes with the Kalahari operator) live on the [doc site](https://softwarity.github.io/nestjs-amqp/#/broker-topology).
 
 ---
 
@@ -64,7 +64,7 @@ The simplest, most common setup: **one broker, fire-and-forget publish, basic co
 
 ### 1. Declare your queues and topics broker-side
 
-The library never declares topology — only opens senders/receivers on destinations that already exist. Declare whatever your service needs (one queue, ten queues, mixed work-queues and broadcast streams — same exercise). With RabbitMQ 4.x via `definitions.json`:
+Destinations are declared broker-side, not by the application — [a deliberate choice](#topology-lives-with-the-broker--by-design). Declare whatever your service needs (one queue, ten queues, mixed work-queues and broadcast streams — same exercise). With RabbitMQ 4.x via `definitions.json`:
 
 ```json
 {
@@ -811,31 +811,31 @@ Default `JsonBodyCodec`:
 
 Every broker below runs in the integration suite — the matrix says what is **verified**, not what ought to work. ✅ verified · ⚠️ works with a caveat · ❌ not usable · — not verified.
 
-RabbitMQ, Artemis and Qpid run on each push. Kalahari runs when an image is supplied (`AMQP_KALAHARI_URL`, see `integration/specs/kalahari.spec.ts`): its image is not public, so it stays out of CI.
+RabbitMQ, Artemis and Qpid run on each push. Kalahari's image is not public, so it runs in Kalahari's own CI, against this repository's `main`: the 21 Artemis scenarios (`artemis.spec.ts`, its URLs pointed at Kalahari, with `AMQP_ARTEMIS_APPLIES_FILTERS=1`) plus the 10 of `kalahari.spec.ts`. Locally, both run as soon as a Kalahari image is supplied (see `integration/README.md`).
 
 | | RabbitMQ 4.x | Apache Artemis | Qpid Broker-J | Kalahari |
 |---|---|---|---|---|
-| **Integration suite** | 21 / 21 scenarios | 21 / 21 | 21 / 21 | 10 / 10 |
+| **Integration suite** | 21 / 21 scenarios | 21 / 21 | 21 / 21 | 31 / 31 (the Artemis 21 + its own 10) |
 | `emit()` + `@Consume` | ✅ | ✅ | ✅ | ✅ |
 | [`emitConfirmed()`](#confirmed-publish--emitconfirmed) | ✅ | ✅ | ✅ | ✅ |
 | [`send()` request / reply](#request--reply--opt-in) | ✅ stream reply queue | ✅ multicast reply address | ✅ fanout reply exchange | ✅ multicast reply address |
 | `@Subscribe` fan-out | ✅ stream queue, offset `next` | ✅ multicast address | ✅ fanout exchange | ✅ multicast address |
-| [Durable subscription](#durable-subscription--subscribeaddress--durable-) | ⚠️ a queue per subscriber + `@Consume` | ✅ multicast address | ✅ fanout exchange | — |
+| [Durable subscription](#durable-subscription--subscribeaddress--durable-) | ⚠️ a queue per subscriber + `@Consume` | ✅ multicast address | ✅ fanout exchange | ✅ multicast address |
 | [Selector](#selector--subscribeaddress--selector---consumeaddress--selector-) | ⚠️ `@Subscribe` only (stream, SQL filter) | ✅ JMS selector | ✅ JMS selector | ✅ JMS selector, with `JSONPATH` / `XPATH` on the body |
 | [Raw bodies](#raw-bodies--text-xml-bytes) (XML as text, in a data section, bytes) | ✅ | ✅ | ✅ | ✅ |
 | [AMQP filters](#amqp-filters--subscribeaddress--filter-): properties, application properties, SQL | ⚠️ stream only; not an SQL filter and property filters on one link | ❌ not applied → consumer stopped | ❌ not applied → consumer stopped | ✅ all, with a selector |
 | [No-local](#amqp-filters--subscribeaddress--filter-) | ❌ not applied → consumer stopped | ⚠️ "local" = same container id | ✅ | ✅ |
 | Refused filter (`amqp:invalid-field`) surfaced | — | — | — | ✅ |
-| [Large message (4 MiB)](#large-messages) | ✅ | ✅ | ✅ | — |
-| [TLS (`amqps://`)](#tls--tls) | ✅ | ✅ | ✅ | — |
-| [SASL EXTERNAL](#client-certificate-authentication--saslmechanism-external) | ✅ | ✅ | ✅ | — |
-| [Retry (`maxDelivery`)](#retry--dlq--opt-in) | ✅ | ✅ | ✅ | — |
-| [DLQ (`dlq: true`)](#retry--dlq--opt-in) | ✅ via DLX | ✅ via `dead-letter-address` | ⚠️ needs `maximumDeliveryAttempts` | — |
+| [Large message (4 MiB)](#large-messages) | ✅ | ✅ | ✅ |✅ |
+| [TLS (`amqps://`)](#tls--tls) | ✅ | ✅ | ✅ |✅ |
+| [SASL EXTERNAL](#client-certificate-authentication--saslmechanism-external) | ✅ | ✅ | ✅ |✅ |
+| [Retry (`maxDelivery`)](#retry--dlq--opt-in) | ✅ | ✅ | ✅ |✅ |
+| [DLQ (`dlq: true`)](#retry--dlq--opt-in) | ✅ via DLX | ✅ via `dead-letter-address` | ⚠️ needs `maximumDeliveryAttempts` | ✅ via `dead_letter_address` |
 | Missing destination | link attach fails → `unsent` | link attach fails → `unsent` (auto-creation off) | link attach fails → `unsent` | link attach fails → `unsent` (auto-creation off) |
 | Address scheme | `/queues/<name>` added automatically | bare names | bare names | bare names |
 | [Topology manifest](https://softwarity.github.io/nestjs-amqp/#/broker-topology) | JSON | XML | JSON | — |
 
-Scenario count per broker: the 10 core ones, retry exhausted at exactly `maxDelivery` (4b), the external-subscriber set — `send()` across two instances, durable subscription, selector, large message, TLS, SASL EXTERNAL and an untrusted certificate refused — then raw bodies (17), the AMQP filters (18, RabbitMQ and Kalahari), no-local (19, Artemis, Qpid and Kalahari) and a filter the broker does not apply or refuses (20). Kalahari's spec runs the core scenarios it shares with the others (1, 2, 3, 6, 11, 13) and 17 to 20, body selectors included.
+Scenario count per broker: the 10 core ones, retry exhausted at exactly `maxDelivery` (4b), the external-subscriber set — `send()` across two instances, durable subscription, selector, large message, TLS, SASL EXTERNAL and an untrusted certificate refused — then raw bodies (17), the AMQP filters (18, RabbitMQ and Kalahari), no-local (19, Artemis, Qpid and Kalahari) and a filter the broker does not apply or refuses (20). Kalahari runs all of the Artemis ones — test 20 then checks that the filter *is* applied — and its own spec adds the AMQP filters (18), body selectors (`JSONPATH`, `XPATH`) and a refused filter.
 
 ### Reading the caveats
 
@@ -845,7 +845,7 @@ Scenario count per broker: the 10 core ones, retry exhausted at exactly `maxDeli
 - **No-local on Artemis** leaves out the messages of every connection with the consumer's **container id** — the broker `name`, which all the instances of a service share — not only those of its own connection. Kalahari goes by the connection.
 - **DLQ on Qpid.** Qpid answers a `rejected` outcome by redelivering the message, not by routing it to the alternate binding. Set the queue's `maximumDeliveryAttempts` to the consumer's `maxDelivery`: the library rejects on the last attempt and Qpid's own limit, reached on that same delivery, dead-letters it.
 - **Missing destination on Artemis** is a policy choice. The image's default configuration has `auto-create-queues = true`: a publish to an address that doesn't exist *creates* it and comes back `accepted`. With auto-creation off — as in the integration suite — the attach fails with `amqp:not-found`, like RabbitMQ and Qpid. Kalahari behaves the same way: `auto_create_addresses` and `auto_create_queues` default to `true`, and an `[[address_settings]]` block with `match = "#"` turns them off ([topology](https://softwarity.github.io/nestjs-amqp/#/broker-topology)). In every case, a confirmation means *the broker took the message*, never *a consumer is listening*.
-- **Artemis' own attempt limit.** Keep `max-delivery-attempts` above the consumer's `maxDelivery`, so that the library's retry policy decides and `dlq: true` is what dead-letters.
+- **Artemis' and Kalahari's own attempt limit.** Keep `max-delivery-attempts` (Kalahari: `max_delivery_attempts`) above the consumer's `maxDelivery`, so that the library's retry policy decides and `dlq: true` is what dead-letters.
 
 Each broker runs its own configuration in `integration/` — `definitions.json` for RabbitMQ, `broker.properties` for Artemis (applied on top of the image's generated `broker.xml`), `config.json` + `default.json` for Qpid — all readable as working examples.
 
