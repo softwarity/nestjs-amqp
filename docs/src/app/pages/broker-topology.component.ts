@@ -367,10 +367,11 @@ addressSettings.#.autoCreateAddresses=false</app-code>
 
     <p>
       The <a href="https://arkmq.org/">ArtemisCloud operator</a> takes the same broker properties: each
-      line becomes an item of <code>spec.brokerProperties</code> in the broker's
-      <code>ActiveMQArtemis</code> resource (its <code>ActiveMQArtemisAddress</code> resource is
-      deprecated in favour of it). The topology is the broker's, declared once for every service.
-      <code>emitTopologyManifest</code> writes the lines a service needs
+      line becomes an item of <code>spec.brokerProperties</code> in the broker's resource —
+      <code>ActiveMQArtemis</code> in the released operator (2.2), whose <code>ActiveMQArtemisAddress</code>
+      resource is deprecated in favour of these properties; <code>BrokerCluster</code>, its successor
+      on the operator's main branch, takes the same field. The topology is the broker's, declared once
+      for every service. <code>emitTopologyManifest</code> writes the lines a service needs
       (<code>&lt;broker&gt;.artemis.properties</code>).
     </p>
 
@@ -621,7 +622,7 @@ acceptorConfigurations.amqpsext.params.securityDomain=cert</app-code>
         <tr><td>RabbitMQ</td><td><code>definitions.json</code> snippet (queues + exchanges + bindings)</td><td><code>default.rabbitmq.json</code></td></tr>
         <tr><td>Artemis</td><td><code>broker.xml</code> snippet (<code>&lt;addresses&gt;</code> + <code>&lt;address-settings&gt;</code>)</td><td><code>default.artemis.xml</code></td></tr>
         <tr><td>RabbitMQ on Kubernetes</td><td>Messaging Topology Operator resources (<code>Queue</code>, <code>Exchange</code>, <code>Binding</code>)</td><td><code>default.rabbitmq-operator.yaml</code></td></tr>
-        <tr><td>Artemis</td><td><code>broker.properties</code> lines — also the <code>spec.brokerProperties</code> of an ArtemisCloud <code>ActiveMQArtemis</code></td><td><code>default.artemis.properties</code></td></tr>
+        <tr><td>Artemis</td><td><code>broker.properties</code> lines — also the <code>spec.brokerProperties</code> of the ArtemisCloud operator's broker resource</td><td><code>default.artemis.properties</code></td></tr>
         <tr><td>Qpid Broker-J</td><td><code>config.json</code> snippet</td><td><code>default.qpid.json</code></td></tr>
         <tr><td>Kalahari</td><td><code>kalahari.toml</code> snippet (<code>[[addresses]]</code> + <code>[[address_settings]]</code>)</td><td><code>default.kalahari.toml</code></td></tr>
         <tr><td>Kalahari on Kubernetes</td><td>Kalahari operator resources (<code>KalahariAddress</code>, <code>KalahariUser</code>, <code>KalahariPermission</code>)</td><td><code>default.kalahari-operator.yaml</code></td></tr>

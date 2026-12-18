@@ -158,20 +158,20 @@ import { RouterLink } from '@angular/router';
         </tr>
         <tr>
           <td><a routerLink="/broker-topology">Topology manifest</a></td>
-          <td><code>definitions.json</code> + operator YAML</td>
-          <td><code>broker.xml</code> + <code>broker.properties</code></td>
-          <td>JSON</td>
-          <td><code>kalahari.toml</code> + operator YAML</td>
+          <td><code>definitions.json</code></td>
+          <td><code>broker.xml</code>, <code>broker.properties</code></td>
+          <td><code>config.json</code></td>
+          <td><code>kalahari.toml</code></td>
         </tr>
         <tr>
           <td><a routerLink="/broker-topology">Kubernetes operator</a></td>
-          <td>Messaging Topology Operator: <code>Queue</code>, <code>Exchange</code>, <code>Binding</code>,
-            <code>User</code>, <code>Permission</code> per service</td>
-          <td>ArtemisCloud: addresses in the broker's <code>ActiveMQArtemis</code>
-            (<code>spec.brokerProperties</code>)</td>
+          <td>Messaging Topology Operator: <code>Queue</code>, <code>Exchange</code>, <code>Binding</code>
+            per service, in the manifest</td>
+          <td>ArtemisCloud: the manifest's <code>broker.properties</code> lines in the broker resource's
+            <code>spec.brokerProperties</code>, broker-wide</td>
           <td>no operator</td>
           <td>Kalahari operator: <code>KalahariAddress</code>, <code>KalahariUser</code>,
-            <code>KalahariPermission</code> per service</td>
+            <code>KalahariPermission</code> per service, in the manifest</td>
         </tr>
       </tbody>
     </table>
