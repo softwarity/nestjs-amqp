@@ -20,9 +20,9 @@ import {
  * filter the library sends: JMS selectors (with JSONPATH and XPATH on the
  * body), the AMQP filter expressions and no-local.
  *
- * Its image is not public: the spec runs when `AMQP_KALAHARI_URL` is set, and
- * is skipped otherwise. To run it, build the image from the Kalahari
- * repository (`docker build -t kalahari .`), then:
+ * The spec runs when `AMQP_KALAHARI_URL` is set, and is skipped otherwise. To
+ * run it, name a Kalahari image (e.g. one built from its repository with
+ * `docker build -t kalahari .`), then:
  *
  *   KALAHARI_IMAGE=kalahari docker compose -f integration/docker-compose.yml --profile kalahari up -d --wait kalahari
  *   AMQP_KALAHARI_URL=amqp://app:app@localhost:5677 SKIP_BROKER_SETUP=1 \

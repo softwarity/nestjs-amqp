@@ -15,6 +15,18 @@
 
 - **Broker matrix: the Kalahari column filled in.** Kalahari's CI runs the 21 Artemis scenarios against it as well as its own 10. Durable subscription, large message, TLS, SASL EXTERNAL, retry and DLQ are now ✅ there instead of "not verified". The full set passed again locally, 31/31.
 
+- **Topology manifest: Kubernetes operators, Artemis broker properties and Kalahari.** With `emitTopologyManifest: true`, the library now writes seven files instead of three:
+  - **RabbitMQ:** `definitions.json`, plus Messaging Topology Operator resources (`Queue`, `Exchange`, `Binding`) in `<broker>.rabbitmq-operator.yaml`, for the service's own Helm chart.
+  - **Artemis:** `broker.xml`, plus `broker.properties` lines in `<broker>.artemis.properties`. The same lines go into `etc-override/` or into the `spec.brokerProperties` of an ArtemisCloud `ActiveMQArtemis`.
+  - **Qpid:** `config.json`, as before.
+  - **Kalahari:** `<broker>.kalahari.toml`, plus Kalahari operator resources (`KalahariAddress`, `KalahariUser`, `KalahariPermission`) in `<broker>.kalahari-operator.yaml`.
+
+  Checked against the real brokers and schemas:
+  - Kalahari and Artemis booted on the generated `kalahari.toml` and `broker.properties`, with auto-creation off. Each declared address accepted a message, a multicast subscription attached, and an undeclared address was refused with `amqp:not-found`.
+  - The operator YAML validates against the CRDs the RabbitMQ and Kalahari operators publish.
+
+  The `kalahari.toml` grants and the auto-creation switch are written as comments, so merging the snippet changes nobody else's rights. The broker matrix gains a "Kubernetes operator" row.
+
 ---
 
 ## 1.4.0

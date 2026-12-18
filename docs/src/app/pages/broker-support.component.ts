@@ -8,8 +8,8 @@ import { RouterLink } from '@angular/router';
     <h2>Broker support</h2>
 
     <p>
-      RabbitMQ, Artemis and Qpid Broker-J run in the integration suite on every push. Kalahari's image
-      is not public, so it runs in Kalahari's own CI, against this repository's <code>main</code>: the 21
+      RabbitMQ, Artemis and Qpid Broker-J run in the integration suite on every push. Kalahari runs in
+      Kalahari's own CI, against this repository's <code>main</code>: the 21
       Artemis scenarios, pointed at Kalahari, plus the 10 of its own spec. This matrix says what is
       <strong>verified</strong> there — not what ought to work by reading the AMQP 1.0 spec.
     </p>
@@ -158,10 +158,20 @@ import { RouterLink } from '@angular/router';
         </tr>
         <tr>
           <td><a routerLink="/broker-topology">Topology manifest</a></td>
+          <td><code>definitions.json</code> + operator YAML</td>
+          <td><code>broker.xml</code> + <code>broker.properties</code></td>
           <td>JSON</td>
-          <td>XML</td>
-          <td>JSON</td>
-          <td>—</td>
+          <td><code>kalahari.toml</code> + operator YAML</td>
+        </tr>
+        <tr>
+          <td><a routerLink="/broker-topology">Kubernetes operator</a></td>
+          <td>Messaging Topology Operator: <code>Queue</code>, <code>Exchange</code>, <code>Binding</code>,
+            <code>User</code>, <code>Permission</code> per service</td>
+          <td>ArtemisCloud: addresses in the broker's <code>ActiveMQArtemis</code>
+            (<code>spec.brokerProperties</code>)</td>
+          <td>no operator</td>
+          <td>Kalahari operator: <code>KalahariAddress</code>, <code>KalahariUser</code>,
+            <code>KalahariPermission</code> per service</td>
         </tr>
       </tbody>
     </table>

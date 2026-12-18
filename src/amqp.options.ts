@@ -147,12 +147,12 @@ export interface BrokerOptions {
   readonly bodyCodec?: AmqpBodyCodec;
 
   /**
-   * Emit a broker-side topology manifest at boot. On the first
-   * `connection_open`, the library detects the peer's brand and writes a
-   * ready-to-merge snippet to `os.tmpdir()/amqp-topology/<name>.<brand>.<ext>`
+   * Emit broker-side topology manifests at boot, without connecting: one
+   * ready-to-merge snippet per target in `os.tmpdir()/amqp-topology/<name>.<target>.<ext>`,
    * listing every queue / stream / DLX / DLQ this service expects to find
-   * broker-side. Format depends on the brand: RabbitMQ JSON, Artemis XML,
-   * Qpid JSON, generic text fallback for unknown peers.
+   * broker-side — RabbitMQ `definitions.json` and Messaging Topology Operator
+   * YAML, Artemis `broker.xml` and `broker.properties`, Qpid JSON, Kalahari
+   * `kalahari.toml` and Kalahari operator YAML.
    *
    * Default `false`. When disabled, the broker logs a one-line hint at boot
    * so the feature stays discoverable.

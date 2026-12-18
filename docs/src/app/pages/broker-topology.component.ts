@@ -262,6 +262,19 @@ volumes:
       definitions.
     </div>
 
+    <h3>Kubernetes — Messaging Topology Operator</h3>
+
+    <p>
+      With RabbitMQ's
+      <a href="https://www.rabbitmq.com/kubernetes/operator/using-topology-operator">Messaging Topology
+      Operator</a>, each service declares its destinations in its own Helm chart: <code>Queue</code>,
+      <code>Exchange</code> and <code>Binding</code> resources, plus <code>User</code> and
+      <code>Permission</code> for its credentials and grants. <code>emitTopologyManifest</code> writes
+      them for you (<code>&lt;broker&gt;.rabbitmq-operator.yaml</code>); an excerpt for the topology above:
+    </p>
+
+    <app-code lang="text">{{ rabbitOperator }}</app-code>
+
     <h2>Apache Artemis</h2>
 
     <p>
@@ -349,6 +362,19 @@ addressSettings.#.autoCreateAddresses=false</app-code>
     &lt;auto-create-addresses&gt;false&lt;/auto-create-addresses&gt;
   &lt;/address-setting&gt;
 &lt;/address-settings&gt;</app-code>
+
+    <h3>Kubernetes — ArtemisCloud operator</h3>
+
+    <p>
+      The <a href="https://arkmq.org/">ArtemisCloud operator</a> takes the same broker properties: each
+      line becomes an item of <code>spec.brokerProperties</code> in the broker's
+      <code>ActiveMQArtemis</code> resource (its <code>ActiveMQArtemisAddress</code> resource is
+      deprecated in favour of it). The topology is the broker's, declared once for every service.
+      <code>emitTopologyManifest</code> writes the lines a service needs
+      (<code>&lt;broker&gt;.artemis.properties</code>).
+    </p>
+
+    <app-code lang="text">{{ artemisOperator }}</app-code>
 
     <h3>TLS and SASL EXTERNAL</h3>
 
@@ -486,6 +512,8 @@ acceptorConfigurations.amqpsext.params.securityDomain=cert</app-code>
       <code>KalahariAddress</code> per destination, a <code>KalahariUser</code> whose generated
       credentials land in a Secret, and a <code>KalahariPermission</code> with its grants. The operator
       applies them through the broker's admin API, and removes them with the resources.
+      <code>emitTopologyManifest</code> writes them for you (<code>&lt;broker&gt;.kalahari-operator.yaml</code>),
+      as it writes the <code>kalahari.toml</code> lines (<code>&lt;broker&gt;.kalahari.toml</code>).
     </p>
 
     <app-code lang="text">{{ kalahariOperator }}</app-code>
@@ -541,7 +569,7 @@ acceptorConfigurations.amqpsext.params.securityDomain=cert</app-code>
 
     <p>
       The library can write <strong>broker-side ready snippets</strong> of the topology your service
-      expects — <strong>one file per supported brand</strong>, all at boot, <strong>without ever
+      expects — <strong>one file per broker format and Kubernetes operator</strong>, all at boot, <strong>without ever
       connecting to a broker</strong>. Useful when bootstrapping a new service offline, when onboarding
       an operator, or as a living source of truth in a PR description ("here's what I need declared
       broker-side").
@@ -558,7 +586,7 @@ acceptorConfigurations.amqpsext.params.securityDomain=cert</app-code>
     <p>
       At <code>onModuleInit</code> (right after the consumer-explorer has wired every
       <code>&#64;Consume</code> / <code>&#64;Subscribe</code>), the library writes one file per known
-      brand to <code>os.tmpdir() / amqp-topology / &lt;brokerName&gt;.&lt;brand&gt;.&lt;ext&gt;</code>.
+      target to <code>os.tmpdir() / amqp-topology / &lt;brokerName&gt;.&lt;target&gt;.&lt;ext&gt;</code>.
       Each file is a ready-to-merge snippet for its target broker — pick the one matching your stack.
       Works <strong>even when <code>enabled: false</code> or the broker is unreachable</strong>: the
       generation is purely static, derived from your decorators and options.
@@ -571,15 +599,20 @@ acceptorConfigurations.amqpsext.params.securityDomain=cert</app-code>
 [AmqpConsumerExplorer]   - &#64;Subscribe changes.bulletin -&gt; BulletinPublisher.onChanged
 [AmqpConsumerExplorer] broker 'default': topology manifests written:
 [AmqpConsumerExplorer]   - /tmp/amqp-topology/default.rabbitmq.json
+[AmqpConsumerExplorer]   - /tmp/amqp-topology/default.rabbitmq-operator.yaml
 [AmqpConsumerExplorer]   - /tmp/amqp-topology/default.artemis.xml
-[AmqpConsumerExplorer]   - /tmp/amqp-topology/default.qpid.json</app-code>
+[AmqpConsumerExplorer]   - /tmp/amqp-topology/default.artemis.properties
+[AmqpConsumerExplorer]   - /tmp/amqp-topology/default.qpid.json
+[AmqpConsumerExplorer]   - /tmp/amqp-topology/default.kalahari.toml
+[AmqpConsumerExplorer]   - /tmp/amqp-topology/default.kalahari-operator.yaml</app-code>
 
     <p>What goes into each manifest:</p>
     <ul>
-      <li>One queue per <code>&#64;Consume(addr)</code> (quorum on RabbitMQ, anycast on Artemis, …)</li>
-      <li>One stream / topic per <code>&#64;Subscribe(addr)</code> (stream on RabbitMQ, multicast on Artemis, fanout exchange on Qpid)</li>
+      <li>One queue per <code>&#64;Consume(addr)</code> (quorum on RabbitMQ, anycast on Artemis and Kalahari, …)</li>
+      <li>One stream / topic per <code>&#64;Subscribe(addr)</code> (stream on RabbitMQ, multicast on Artemis and Kalahari, fanout exchange on Qpid)</li>
       <li>The <code>replyStreamAddress</code> if declared (used by <code>send()</code>) — a broadcast destination too: stream, multicast address, fanout exchange</li>
-      <li>The <code>defaultDlqAddress</code> and the DLX wiring if any consumer uses <code>dlq: true</code></li>
+      <li>The <code>defaultDlqAddress</code> if declared, and the dead-letter wiring of every consumer queue to it — set up front, so that turning <code>dlq: true</code> on later needs no broker-side change</li>
+      <li>For the Kalahari operator, the service's <code>KalahariUser</code> and its <code>KalahariPermission</code>; in <code>kalahari.toml</code>, the matching grants, commented out</li>
     </ul>
 
     <table>
@@ -587,7 +620,11 @@ acceptorConfigurations.amqpsext.params.securityDomain=cert</app-code>
       <tbody>
         <tr><td>RabbitMQ</td><td><code>definitions.json</code> snippet (queues + exchanges + bindings)</td><td><code>default.rabbitmq.json</code></td></tr>
         <tr><td>Artemis</td><td><code>broker.xml</code> snippet (<code>&lt;addresses&gt;</code> + <code>&lt;address-settings&gt;</code>)</td><td><code>default.artemis.xml</code></td></tr>
+        <tr><td>RabbitMQ on Kubernetes</td><td>Messaging Topology Operator resources (<code>Queue</code>, <code>Exchange</code>, <code>Binding</code>)</td><td><code>default.rabbitmq-operator.yaml</code></td></tr>
+        <tr><td>Artemis</td><td><code>broker.properties</code> lines — also the <code>spec.brokerProperties</code> of an ArtemisCloud <code>ActiveMQArtemis</code></td><td><code>default.artemis.properties</code></td></tr>
         <tr><td>Qpid Broker-J</td><td><code>config.json</code> snippet</td><td><code>default.qpid.json</code></td></tr>
+        <tr><td>Kalahari</td><td><code>kalahari.toml</code> snippet (<code>[[addresses]]</code> + <code>[[address_settings]]</code>)</td><td><code>default.kalahari.toml</code></td></tr>
+        <tr><td>Kalahari on Kubernetes</td><td>Kalahari operator resources (<code>KalahariAddress</code>, <code>KalahariUser</code>, <code>KalahariPermission</code>)</td><td><code>default.kalahari-operator.yaml</code></td></tr>
       </tbody>
     </table>
 
@@ -600,7 +637,7 @@ acceptorConfigurations.amqpsext.params.securityDomain=cert</app-code>
        ready-to-merge topology snippets written to os.tmpdir() at boot</app-code>
 
     <div class="callout">
-      <strong>Side effect.</strong> When enabled, four files are written at every boot. Pick the option
+      <strong>Side effect.</strong> When enabled, seven files are written at every boot. Pick the option
       per broker — useful to enable in dev only, switch off in prod.
     </div>
 
@@ -613,6 +650,64 @@ acceptorConfigurations.amqpsext.params.securityDomain=cert</app-code>
   `,
 })
 export class BrokerTopologyComponent {
+  protected readonly rabbitOperator = `# templates/rabbitmq.yaml in the service's chart (written by emitTopologyManifest)
+apiVersion: rabbitmq.com/v1beta1
+kind: Queue
+metadata:
+  name: orders-created
+spec:
+  name: "orders.created"
+  type: quorum
+  durable: true
+  arguments:
+    x-dead-letter-exchange: "my-service.dlx"
+    x-dead-letter-routing-key: "orders.created"
+  rabbitmqClusterReference:
+    name: rabbitmq                 # your RabbitmqCluster
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: Binding
+metadata:
+  name: my-service-dlq-orders-created
+spec:
+  source: "my-service.dlx"
+  destination: "my-service.dlq"
+  destinationType: queue
+  routingKey: "orders.created"
+  rabbitmqClusterReference:
+    name: rabbitmq
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: Queue
+metadata:
+  name: changes-bulletin
+spec:
+  name: "changes.bulletin"
+  type: stream
+  durable: true
+  arguments:
+    x-max-age: "1h"
+  rabbitmqClusterReference:
+    name: rabbitmq
+# ...the DLX Exchange, the DLQ and the reply stream the same way.`;
+
+  protected readonly artemisOperator = `apiVersion: broker.amq.io/v1beta1
+kind: ActiveMQArtemis
+metadata:
+  name: artemis
+spec:
+  brokerProperties:
+    - addressConfigurations."orders.created".routingTypes=ANYCAST
+    - addressConfigurations."orders.created".queueConfigs."orders.created".routingType=ANYCAST
+    - addressConfigurations."my-service.dlq".routingTypes=ANYCAST
+    - addressConfigurations."my-service.dlq".queueConfigs."my-service.dlq".routingType=ANYCAST
+    - addressConfigurations."changes.bulletin".routingTypes=MULTICAST
+    - addressConfigurations."my-service.replies".routingTypes=MULTICAST
+    - addressSettings."orders.created".deadLetterAddress=my-service.dlq
+    - addressSettings."orders.created".maxDeliveryAttempts=5
+    - addressSettings.#.autoCreateQueues=false
+    - addressSettings.#.autoCreateAddresses=false`;
+
   protected readonly kalahariToml = `[[listeners]]
 name = "amqp"
 bind = "0.0.0.0:5672"

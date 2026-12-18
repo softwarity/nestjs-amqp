@@ -811,7 +811,7 @@ Default `JsonBodyCodec`:
 
 Every broker below runs in the integration suite — the matrix says what is **verified**, not what ought to work. ✅ verified · ⚠️ works with a caveat · ❌ not usable · — not verified.
 
-RabbitMQ, Artemis and Qpid run on each push. Kalahari's image is not public, so it runs in Kalahari's own CI, against this repository's `main`: the 21 Artemis scenarios (`artemis.spec.ts`, its URLs pointed at Kalahari, with `AMQP_ARTEMIS_APPLIES_FILTERS=1`) plus the 10 of `kalahari.spec.ts`. Locally, both run as soon as a Kalahari image is supplied (see `integration/README.md`).
+RabbitMQ, Artemis and Qpid run on each push. Kalahari runs in Kalahari's own CI, against this repository's `main`: the 21 Artemis scenarios (`artemis.spec.ts`, its URLs pointed at Kalahari, with `AMQP_ARTEMIS_APPLIES_FILTERS=1`) plus the 10 of `kalahari.spec.ts`. Locally, both run as soon as a Kalahari image is supplied (see `integration/README.md`).
 
 | | RabbitMQ 4.x | Apache Artemis | Qpid Broker-J | Kalahari |
 |---|---|---|---|---|
@@ -833,7 +833,8 @@ RabbitMQ, Artemis and Qpid run on each push. Kalahari's image is not public, so 
 | [DLQ (`dlq: true`)](#retry--dlq--opt-in) | ✅ via DLX | ✅ via `dead-letter-address` | ⚠️ needs `maximumDeliveryAttempts` | ✅ via `dead_letter_address` |
 | Missing destination | link attach fails → `unsent` | link attach fails → `unsent` (auto-creation off) | link attach fails → `unsent` | link attach fails → `unsent` (auto-creation off) |
 | Address scheme | `/queues/<name>` added automatically | bare names | bare names | bare names |
-| [Topology manifest](https://softwarity.github.io/nestjs-amqp/#/broker-topology) | JSON | XML | JSON | — |
+| [Topology manifest](https://softwarity.github.io/nestjs-amqp/#/broker-topology) | `definitions.json` + operator YAML | `broker.xml` + `broker.properties` | JSON | `kalahari.toml` + operator YAML |
+| [Kubernetes operator](https://softwarity.github.io/nestjs-amqp/#/broker-topology) | Messaging Topology Operator: `Queue`, `Exchange`, `Binding`, `User`, `Permission` per service | ArtemisCloud: addresses in the broker's `ActiveMQArtemis` (`spec.brokerProperties`) | no operator | Kalahari operator: `KalahariAddress`, `KalahariUser`, `KalahariPermission` per service |
 
 Scenario count per broker: the 10 core ones, retry exhausted at exactly `maxDelivery` (4b), the external-subscriber set — `send()` across two instances, durable subscription, selector, large message, TLS, SASL EXTERNAL and an untrusted certificate refused — then raw bodies (17), the AMQP filters (18, RabbitMQ and Kalahari), no-local (19, Artemis, Qpid and Kalahari) and a filter the broker does not apply or refuses (20). Kalahari runs all of the Artemis ones — test 20 then checks that the filter *is* applied — and its own spec adds the AMQP filters (18), body selectors (`JSONPATH`, `XPATH`) and a refused filter.
 

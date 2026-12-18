@@ -73,7 +73,7 @@ Scenarios 11 to 16b are written once, in `fixtures/external-scenarios.ts`, and 1
 
 ## Kalahari
 
-Kalahari's image is not public, so its spec is skipped unless `AMQP_KALAHARI_URL` is set, and the CI does not run it. Build the image from the Kalahari repository, then:
+Kalahari's spec is skipped unless `AMQP_KALAHARI_URL` is set, and this repository's CI does not run it: Kalahari's own CI does. To run it here, name a Kalahari image (e.g. one built from the Kalahari repository), then:
 
 ```bash
 KALAHARI_IMAGE=kalahari docker compose -f integration/docker-compose.yml --profile kalahari up -d --wait kalahari
