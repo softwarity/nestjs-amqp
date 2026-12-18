@@ -2,6 +2,10 @@
 
 ## NEXT RELEASE
 
+---
+
+## 1.4.0
+
 ### Changes
 
 - **Raw bodies — `format: 'text' | 'binary'`.** A string or bytes go on the wire as they are, and reach the handler the same way. JSON stays the default, and nothing changes for code that does not ask.
