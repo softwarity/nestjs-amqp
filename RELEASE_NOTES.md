@@ -2,6 +2,10 @@
 
 ## NEXT RELEASE
 
+---
+
+## 1.4.1
+
 ### Changes
 
 - **Docs: Kalahari on the [broker topology](https://softwarity.github.io/nestjs-amqp/#/broker-topology) page**, next to RabbitMQ, Artemis and Qpid:
