@@ -189,6 +189,13 @@ export class TriggerPublisher &#123;
             <code>amqp:not-found</code>, like RabbitMQ</td>
         </tr>
         <tr>
+          <td>Kalahari</td>
+          <td>checked with the integration suite's scenario</td>
+          <td>as Artemis: <code>auto_create_addresses</code> / <code>auto_create_queues</code> on by
+            default, so the publish is <code>accepted</code>; with them off &rarr; <code>unsent</code>
+            with <code>amqp:not-found</code></td>
+        </tr>
+        <tr>
           <td>Other AMQP 1.0 peers</td>
           <td>not covered by the suite</td>
           <td>standard dispositions apply; the routing policy is the broker's own</td>

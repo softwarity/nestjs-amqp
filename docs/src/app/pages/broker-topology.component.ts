@@ -429,6 +429,81 @@ acceptorConfigurations.amqpsext.params.securityDomain=cert</app-code>
       <code>maxDelivery</code> — that routes it to the alternate binding.
     </p>
 
+    <h2>Kalahari</h2>
+
+    <p>
+      <a href="https://softwarity.github.io/kalahari/en/#/concepts">Kalahari</a> speaks AMQP 1.0
+      natively and follows the Artemis model: an <strong>anycast</strong> address with its queue for
+      <code>&#64;Consume</code>, a <strong>multicast</strong> address for <code>&#64;Subscribe</code> and the
+      reply address of <code>send()</code>. The library uses bare names, no config needed. The topology
+      lives in <code>kalahari.toml</code>, read from <code>/etc/kalahari/</code>; on Kubernetes each
+      service can declare its own with the Kalahari operator (below).
+    </p>
+
+    <h3>kalahari.toml</h3>
+
+    <p>
+      The same topology as the RabbitMQ and Artemis examples above, with the service's user and its
+      grants. The integration suite runs on <code>integration/kalahari/kalahari.toml</code>.
+    </p>
+
+    <app-code lang="text">{{ kalahariToml }}</app-code>
+
+    <div class="callout warn">
+      <strong>Turn auto-creation off.</strong> Like Artemis, Kalahari creates an address it does not
+      know by default (<code>auto_create_addresses</code> and <code>auto_create_queues</code> are
+      <code>true</code>): a publish to a mistyped address comes back <code>accepted</code> and the
+      message is lost. The <code>match = "#"</code> block above turns it off, and the attach then fails
+      with <code>amqp:not-found</code> (<code>emitConfirmed()</code> errors with <code>unsent</code>),
+      like RabbitMQ and Qpid. Both behaviours were checked against Kalahari with the integration
+      suite's missing-destination scenario. Subscription queues on multicast addresses are still
+      created per subscriber, under the <code>create_non_durable_queue</code> grant.
+    </div>
+
+    <h3>docker-compose snippet</h3>
+
+    <app-code lang="text">{{ kalahariCompose }}</app-code>
+
+    <h3>Kubernetes — each service declares its own destinations</h3>
+
+    <p>
+      With the <a href="https://softwarity.github.io/kalahari-operator/">Kalahari operator</a>, a
+      service's Helm chart declares what it uses next to its Deployment: a
+      <code>KalahariAddress</code> per destination, a <code>KalahariUser</code> whose generated
+      credentials land in a Secret, and a <code>KalahariPermission</code> with its grants. The operator
+      applies them through the broker's admin API, and removes them with the resources.
+    </p>
+
+    <app-code lang="text">{{ kalahariOperator }}</app-code>
+
+    <p>
+      The Secret (<code>&lt;release&gt;-kalahari</code>) carries <code>username</code>,
+      <code>password</code>, <code>host</code>, <code>amqpPort</code> and a ready
+      <code>amqpUrl</code>; mount it with <code>envFrom</code> and hand <code>amqpUrl</code> to
+      <code>AmqpModule.forRoot(&#123; url &#125;)</code>. The catch-all <code>match = "#"</code> that turns
+      auto-creation off belongs to the broker's own <code>kalahari.toml</code> (its ConfigMap), not to
+      a service's chart.
+    </p>
+
+    <h3>Key differences from Artemis</h3>
+
+    <ul>
+      <li><strong>AMQP filters applied.</strong> <code>filter: &#123; properties, applicationProperties, sql &#125;</code>
+        is applied and echoed back on any receiver, together with a selector — where Artemis and Qpid
+        leave the AMQP filter expressions out and the library stops the consumer.</li>
+      <li><strong>Selectors on the body.</strong> A JMS selector can also test the body with
+        <code>JSONPATH '…'</code> (RFC 9535) and <code>XPATH '…'</code>, e.g.
+        <code>region = 'emea' AND JSONPATH '$.items[?&#64;.price &gt; 100]'</code>.</li>
+      <li><strong>No-local per connection.</strong> <code>filter: &#123; noLocal: true &#125;</code> leaves out
+        the messages of the consumer's own connection only. Artemis goes by container id, which all the
+        instances of a service share.</li>
+      <li><strong>Grants add up.</strong> Every <code>[[security]]</code> block that matches an address
+        grants its permissions; there is no deny rule. Without any block, every authenticated user may
+        do everything (Kalahari logs a warning).</li>
+      <li><strong>DLQ semantics</strong> as on Artemis: keep <code>max_delivery_attempts</code> above
+        the consumer's <code>maxDelivery</code>.</li>
+    </ul>
+
     <h2>Topology verification at boot — optional pattern</h2>
 
     <p>
@@ -523,4 +598,127 @@ acceptorConfigurations.amqpsext.params.securityDomain=cert</app-code>
     </div>
   `,
 })
-export class BrokerTopologyComponent {}
+export class BrokerTopologyComponent {
+  protected readonly kalahariToml = `[[listeners]]
+name = "amqp"
+bind = "0.0.0.0:5672"
+sasl_mechanisms = ["PLAIN"]
+tls = { cert = "/etc/kalahari/tls/server.crt", key = "/etc/kalahari/tls/server.key" }
+# Without TLS, PLAIN is refused unless allow_plain_without_tls = true.
+
+# --- User and grants -------------------------------------------------------
+[[users]]
+name = "my-service"
+# echo -n 'the password' | kalahari hash-password   (or password = "…" in clear)
+password_hash = ["SCRAM-SHA-256$4096:…", "SCRAM-SHA-512$4096:…"]
+roles = ["my-service"]
+
+[[security]]                      # work queue: publish and consume
+match = "orders.created"
+send = ["my-service"]
+consume = ["my-service"]
+
+[[security]]                      # dead letters: read by the DLQ browser
+match = "my-service.dlq"
+consume = ["my-service"]
+browse = ["my-service"]
+
+[[security]]                      # broadcast and replies: a subscription per receiver
+match = "changes.bulletin"
+send = ["my-service"]
+consume = ["my-service"]
+create_non_durable_queue = ["my-service"]
+# create_durable_queue = ["my-service"]   # for @Subscribe(…, { durable: 'name' })
+
+[[security]]
+match = "my-service.replies"
+send = ["my-service"]
+consume = ["my-service"]
+create_non_durable_queue = ["my-service"]
+
+# --- Work queues (anycast: a queue named like the address) -----------------
+[[addresses]]
+name = "orders.created"
+routing = ["anycast"]
+
+[[addresses]]
+name = "my-service.dlq"
+routing = ["anycast"]
+
+# --- Broadcast (multicast: every receiver gets a subscription of its own) ---
+[[addresses]]
+name = "changes.bulletin"
+routing = ["multicast"]
+
+[[addresses]]
+name = "my-service.replies"     # send()'s reply address: every instance sees every reply
+routing = ["multicast"]
+
+# --- Dead letters: attempts ABOVE the consumer's maxDelivery ----------------
+[[address_settings]]
+match = "orders.created"
+dead_letter_address = "my-service.dlq"
+max_delivery_attempts = 5
+# expiry_address = "my-service.expired"   # where expired messages go, if you use a TTL
+
+# --- No auto-creation: a mistyped address fails with amqp:not-found ---------
+[[address_settings]]
+match = "#"
+auto_create_addresses = false
+auto_create_queues = false`;
+
+  protected readonly kalahariCompose = `services:
+  kalahari:
+    image: softwarity/kalahari
+    ports:
+      - "5672:5672"       # AMQP 1.0
+      - "8161:8161"       # web console and admin API
+    volumes:
+      - ./kalahari:/etc/kalahari:ro          # kalahari.toml (+ tls/)
+      - kalahari-data:/var/lib/kalahari
+
+volumes:
+  kalahari-data:`;
+
+  protected readonly kalahariOperator = `# templates/kalahari.yaml in the service's chart
+apiVersion: kalahari.softwarity.io/v1alpha1
+kind: KalahariAddress
+metadata: { name: {{ .Release.Name }}-orders }
+spec:
+  brokerRef: { name: kalahari, namespace: messaging }
+  address: orders.created
+  routing: [anycast]
+  queues:
+    - { name: orders.created }
+  settings:
+    deadLetterAddress: my-service.dlq
+    maxDeliveryAttempts: 5
+---
+apiVersion: kalahari.softwarity.io/v1alpha1
+kind: KalahariAddress
+metadata: { name: {{ .Release.Name }}-bulletin }
+spec:
+  brokerRef: { name: kalahari, namespace: messaging }
+  address: changes.bulletin
+  routing: [multicast]
+# my-service.dlq (anycast) and my-service.replies (multicast): declared the same way
+---
+apiVersion: kalahari.softwarity.io/v1alpha1
+kind: KalahariUser
+metadata: { name: {{ .Release.Name }} }
+spec:
+  brokerRef: { name: kalahari, namespace: messaging }
+  username: my-service          # credentials in the Secret {{ .Release.Name }}-kalahari
+---
+apiVersion: kalahari.softwarity.io/v1alpha1
+kind: KalahariPermission
+metadata: { name: {{ .Release.Name }} }
+spec:
+  brokerRef: { name: kalahari, namespace: messaging }
+  users: [{{ .Release.Name }}]
+  rules:
+    - addresses: [orders.created]
+      permissions: [send, consume]
+    - addresses: [changes.bulletin]
+      permissions: [send, consume, createNonDurableQueue]`;
+}

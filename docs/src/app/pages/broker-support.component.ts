@@ -146,7 +146,7 @@ import { RouterLink } from '@angular/router';
           <td>link attach fails &rarr; <code>unsent</code></td>
           <td>link attach fails &rarr; <code>unsent</code> (auto-creation off)</td>
           <td>link attach fails &rarr; <code>unsent</code></td>
-          <td>—</td>
+          <td>link attach fails &rarr; <code>unsent</code> (auto-creation off)</td>
         </tr>
         <tr>
           <td>Address scheme</td>
@@ -214,14 +214,17 @@ import { RouterLink } from '@angular/router';
       that same delivery, dead-letters it.
     </div>
 
-    <h4>A missing destination is a policy choice on Artemis</h4>
+    <h4>A missing destination is a policy choice on Artemis and Kalahari</h4>
 
     <p>
       The Artemis image's default configuration has <code>auto-create-queues = true</code>: publishing
       to an address that doesn't exist <em>creates</em> it and the publish is accepted — a typo goes
       unnoticed. With auto-creation off — as in the integration suite — the attach fails with
       <code>amqp:not-found</code> and <code>emitConfirmed()</code> reports <code>outcome: 'unsent'</code>
-      straight away, as on RabbitMQ and Qpid, which declare nothing on their own.
+      straight away, as on RabbitMQ and Qpid, which declare nothing on their own. Kalahari behaves
+      the same way: <code>auto_create_addresses</code> and <code>auto_create_queues</code> are on by
+      default, and an <code>[[address_settings]]</code> block with <code>match = "#"</code> turns them
+      off — see <a routerLink="/broker-topology">Broker topology</a>.
     </p>
 
     <h4>Vendor filters go where they belong</h4>

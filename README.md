@@ -21,7 +21,7 @@
 >
 > Since 1.2.1 the library at least *names* the problem: a link the broker refuses for good (`amqp:not-found`, a permission denied) is reported once as an `ERROR` and not retried — `send()` then fails immediately, and a publish to a refused address returns `false` instead of pretending. It still cannot create anything for you.
 >
-> Declare everything broker-side via a definitions file or an IaC script. Full examples for **RabbitMQ 4.x** (`definitions.json` + docker-compose), **Apache Artemis** (`broker.properties` / `broker.xml`), and **Apache Qpid** live on the [doc site](https://softwarity.github.io/nestjs-amqp/#/broker-topology).
+> Declare everything broker-side via a definitions file or an IaC script. Full examples for **RabbitMQ 4.x** (`definitions.json` + docker-compose), **Apache Artemis** (`broker.properties` / `broker.xml`), **Apache Qpid**, and **Kalahari** (`kalahari.toml`, or per service on Kubernetes with the Kalahari operator) live on the [doc site](https://softwarity.github.io/nestjs-amqp/#/broker-topology).
 
 ---
 
@@ -305,7 +305,7 @@ Three more failures never reach the broker at all and are reported the same way,
 
 **Portability.** Delivery outcomes are core AMQP 1.0, not a RabbitMQ extension: `emitConfirmed()` carries no broker-specific handling, and is verified against RabbitMQ 4.x, Artemis and Qpid Broker-J in the integration suite. What a broker *reports*, though, follows its own routing policy.
 
-Which one you get for a **missing destination** depends on how the address resolves. On RabbitMQ 4.x and Qpid Broker-J a queue that doesn't exist fails the link attach, so it surfaces right away as `'unsent'` with `condition: 'amqp:not-found'` — verified in the integration suite. `'released'` is what you get when the address does resolve but nothing downstream takes the message, typically an exchange with no matching binding. Artemis in its image's default configuration (`auto-create-queues = true`) **creates** the missing address instead, so the publish comes back `accepted`; with auto-creation off — as in the integration suite — it fails the attach like the other two (verified). Turn auto-creation off if you want a typo in an address to be caught. In every case, a confirmation means *the broker took the message*, never *a consumer is listening*.
+Which one you get for a **missing destination** depends on how the address resolves. On RabbitMQ 4.x and Qpid Broker-J a queue that doesn't exist fails the link attach, so it surfaces right away as `'unsent'` with `condition: 'amqp:not-found'` — verified in the integration suite. `'released'` is what you get when the address does resolve but nothing downstream takes the message, typically an exchange with no matching binding. Artemis in its image's default configuration (`auto-create-queues = true`) **creates** the missing address instead, so the publish comes back `accepted`; with auto-creation off — as in the integration suite — it fails the attach like the other two (verified). Kalahari does the same, with `auto_create_addresses` / `auto_create_queues` on by default (verified both ways). Turn auto-creation off if you want a typo in an address to be caught. In every case, a confirmation means *the broker took the message*, never *a consumer is listening*.
 
 ```ts
 if (err instanceof AmqpPublishError && err.outcome === 'released') {
@@ -831,7 +831,7 @@ RabbitMQ, Artemis and Qpid run on each push. Kalahari runs when an image is supp
 | [SASL EXTERNAL](#client-certificate-authentication--saslmechanism-external) | ✅ | ✅ | ✅ | — |
 | [Retry (`maxDelivery`)](#retry--dlq--opt-in) | ✅ | ✅ | ✅ | — |
 | [DLQ (`dlq: true`)](#retry--dlq--opt-in) | ✅ via DLX | ✅ via `dead-letter-address` | ⚠️ needs `maximumDeliveryAttempts` | — |
-| Missing destination | link attach fails → `unsent` | link attach fails → `unsent` (auto-creation off) | link attach fails → `unsent` | — |
+| Missing destination | link attach fails → `unsent` | link attach fails → `unsent` (auto-creation off) | link attach fails → `unsent` | link attach fails → `unsent` (auto-creation off) |
 | Address scheme | `/queues/<name>` added automatically | bare names | bare names | bare names |
 | [Topology manifest](https://softwarity.github.io/nestjs-amqp/#/broker-topology) | JSON | XML | JSON | — |
 
@@ -844,7 +844,7 @@ Scenario count per broker: the 10 core ones, retry exhausted at exactly `maxDeli
 - **Selectors and filters on RabbitMQ.** RabbitMQ filters on stream queues only, with the AMQP filter expressions (a selector goes as its SQL filter). On a quorum queue it echoes a filter back and then ignores it, so the library refuses a selector or a content filter on `@Consume` there rather than hand the handler every message. On one link it does not take an SQL filter — or a selector — beside property filters: it leaves the SQL one out of its attach, and the library stops the consumer. Artemis and Qpid apply JMS selectors on any receiver, and do not implement the AMQP filter expressions.
 - **No-local on Artemis** leaves out the messages of every connection with the consumer's **container id** — the broker `name`, which all the instances of a service share — not only those of its own connection. Kalahari goes by the connection.
 - **DLQ on Qpid.** Qpid answers a `rejected` outcome by redelivering the message, not by routing it to the alternate binding. Set the queue's `maximumDeliveryAttempts` to the consumer's `maxDelivery`: the library rejects on the last attempt and Qpid's own limit, reached on that same delivery, dead-letters it.
-- **Missing destination on Artemis** is a policy choice. The image's default configuration has `auto-create-queues = true`: a publish to an address that doesn't exist *creates* it and comes back `accepted`. With auto-creation off — as in the integration suite — the attach fails with `amqp:not-found`, like RabbitMQ and Qpid. In every case, a confirmation means *the broker took the message*, never *a consumer is listening*.
+- **Missing destination on Artemis** is a policy choice. The image's default configuration has `auto-create-queues = true`: a publish to an address that doesn't exist *creates* it and comes back `accepted`. With auto-creation off — as in the integration suite — the attach fails with `amqp:not-found`, like RabbitMQ and Qpid. Kalahari behaves the same way: `auto_create_addresses` and `auto_create_queues` default to `true`, and an `[[address_settings]]` block with `match = "#"` turns them off ([topology](https://softwarity.github.io/nestjs-amqp/#/broker-topology)). In every case, a confirmation means *the broker took the message*, never *a consumer is listening*.
 - **Artemis' own attempt limit.** Keep `max-delivery-attempts` above the consumer's `maxDelivery`, so that the library's retry policy decides and `dlq: true` is what dead-letters.
 
 Each broker runs its own configuration in `integration/` — `definitions.json` for RabbitMQ, `broker.properties` for Artemis (applied on top of the image's generated `broker.xml`), `config.json` + `default.json` for Qpid — all readable as working examples.

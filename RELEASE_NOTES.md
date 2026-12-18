@@ -2,6 +2,15 @@
 
 ## NEXT RELEASE
 
+### Changes
+
+- **Docs: Kalahari on the [broker topology](https://softwarity.github.io/nestjs-amqp/#/broker-topology) page**, next to RabbitMQ, Artemis and Qpid:
+  - a `kalahari.toml` with work queues (anycast), broadcast and reply addresses (multicast), dead letters, and the user's grants;
+  - the same declared per service on Kubernetes with the Kalahari operator (`KalahariAddress`, `KalahariUser`, `KalahariPermission`);
+  - what differs from Artemis: AMQP filters applied, `JSONPATH` / `XPATH` selectors on the body, no-local per connection.
+
+  Like Artemis, Kalahari creates an unknown address by default, so a publish to a mistyped one is `accepted` and lost. Checked against Kalahari both ways: with `auto_create_addresses` / `auto_create_queues` off, the attach fails with `amqp:not-found` (`unsent`). The broker matrix and the missing-destination notes now say so.
+
 ---
 
 ## 1.4.0
