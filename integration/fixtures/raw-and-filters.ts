@@ -286,3 +286,63 @@ export async function filterNotAppliedStopsConsumer(
     await instance.close();
   }
 }
+
+/**
+ * The other side of {@link filterNotAppliedStopsConsumer}, for a broker that
+ * applies application-properties filters: the filter is echoed (or the
+ * consumer would stop), and of a matching and a non-matching message only
+ * the matching one arrives.
+ *
+ * The link attaches in the background and a topic keeps nothing for a link
+ * not yet there, so rounds are published until one matching message comes
+ * back; one more round then checks the attached link, and no non-matching
+ * message may have arrived in any round.
+ */
+export async function appliedFilterFeedsOnlyMatches(
+  options: SingleBrokerOptions,
+  address: string,
+  applicationProperties: Record<string, string>,
+): Promise<void> {
+  const instance = await bootInstance(options);
+  try {
+    const broker = instance.get(BrokerRegistry).getConnection('default');
+    const topic = instance.get(AmqpDestinations).topic(address);
+    const run = randomUUID();
+    const other = Object.fromEntries(Object.entries(applicationProperties).map(([k, v]) => [k, `not-${v}`]));
+    const seen: Array<Record<string, unknown>> = [];
+    let failure: unknown;
+    const sub = broker.messages$(address, { creditWindow: 1, filter: { applicationProperties } }).subscribe({
+      next: ({ message, delivery }) => {
+        delivery.accept();
+        const props = (message.application_properties ?? {}) as Record<string, unknown>;
+        if (props['run'] === run) seen.push(props);
+      },
+      error: (e: unknown) => (failure = e),
+    });
+    const publishRound = async (round: number): Promise<void> => {
+      await firstValueFrom(topic.emitConfirmed({}, { applicationProperties: { run, round, ...other } }));
+      await firstValueFrom(topic.emitConfirmed({}, { applicationProperties: { run, round, ...applicationProperties } }));
+    };
+    const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+    try {
+      const deadline = Date.now() + 15_000;
+      let round = 0;
+      while (seen.length === 0) {
+        if (failure !== undefined) throw failure;
+        if (Date.now() > deadline) throw new Error(`no message matching ${JSON.stringify(applicationProperties)} came back from '${address}'`);
+        await publishRound(round++);
+        await pause(200);
+      }
+      const last = round;
+      await publishRound(last);
+      await pause(1_000);
+      if (failure !== undefined) throw failure;
+      expect(seen.filter((p) => Object.entries(applicationProperties).some(([k, v]) => p[k] !== v))).toEqual([]);
+      expect(seen.filter((p) => p['round'] === last)).toHaveLength(1);
+    } finally {
+      sub.unsubscribe();
+    }
+  } finally {
+    await instance.close();
+  }
+}

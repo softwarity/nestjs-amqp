@@ -83,6 +83,8 @@ AMQP_KALAHARI_URL=amqp://app:app@localhost:5677 SKIP_BROKER_SETUP=1 KEEP_BROKERS
 
 The `kalahari` service sits behind a compose profile: a plain `docker compose up` leaves it out. Its topology is `kalahari/kalahari.toml`.
 
+Kalahari's own CI also runs `artemis.spec.ts` against Kalahari, with `AMQP_ARTEMIS_URL` pointing at it. There, set `AMQP_ARTEMIS_APPLIES_FILTERS=1`: Kalahari applies application-properties filters, which Artemis does not. Test 20 then checks the other way round: the filter is echoed back, and only matching messages arrive.
+
 A separate `multi-broker.spec.ts` boots RabbitMQ and Artemis in one process and verifies cross-broker isolation, brand detection, and the strict broker-name requirement.
 
 ## Topology

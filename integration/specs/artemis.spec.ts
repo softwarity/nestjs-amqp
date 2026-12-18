@@ -17,6 +17,7 @@ import {
 } from '../fixtures/external-scenarios';
 import { testPki } from '../fixtures/tls';
 import {
+  appliedFilterFeedsOnlyMatches,
   filterNotAppliedStopsConsumer,
   noLocalLeavesOutOwnMessages,
   RawHandlersModule,
@@ -28,6 +29,10 @@ const ARTEMIS_URL = process.env.AMQP_ARTEMIS_URL ?? 'amqp://artemis:artemis@loca
 const ARTEMIS_TLS_URL = process.env.AMQP_ARTEMIS_TLS_URL ?? 'amqps://artemis:artemis@localhost:5685';
 /** TLS acceptor demanding a client certificate, SASL EXTERNAL only. */
 const ARTEMIS_EXTERNAL_URL = process.env.AMQP_ARTEMIS_EXTERNAL_URL ?? 'amqps://localhost:5695';
+/** Set when these scenarios run against a broker that applies AMQP filter
+ *  expressions (Kalahari): test 20 then checks the filter is applied rather
+ *  than refused. Artemis itself leaves it unset. */
+const TARGET_APPLIES_FILTERS = process.env.AMQP_ARTEMIS_APPLIES_FILTERS === '1';
 
 /**
  * Artemis runs with the topology declared in `integration/artemis/
@@ -228,6 +233,12 @@ describe('Apache Artemis — single broker scenarios', () => {
   });
 
   it('20. a filter the broker does not apply stops the consumer — never fed unfiltered messages', async () => {
+    if (TARGET_APPLIES_FILTERS) {
+      // The scenarios run against a broker that applies the filter (Kalahari):
+      // it is echoed, and only the matching message comes through.
+      await appliedFilterFeedsOnlyMatches({ url: ARTEMIS_URL }, 'integ.filters', { region: 'emea' });
+      return;
+    }
     // No AMQP filter expressions here: the broker attaches without echoing
     // them, which is how the library tells.
     await filterNotAppliedStopsConsumer(
