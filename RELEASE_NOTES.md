@@ -25,7 +25,7 @@
   - Kalahari and Artemis booted on the generated `kalahari.toml` and `broker.properties`, with auto-creation off. Each declared address accepted a message, a multicast subscription attached, and an undeclared address was refused with `amqp:not-found`.
   - The operator YAML validates against the CRDs the RabbitMQ and Kalahari operators publish.
 
-  The `kalahari.toml` grants and the auto-creation switch are written as comments, so merging the snippet changes nobody else's rights. The broker matrix gains a "Kubernetes operator" row; the "Topology manifest" row names the broker formats.
+  The `kalahari.toml` grants and the auto-creation switch are written as comments, so merging the snippet changes nobody else's rights. The broker matrix gains two "Kubernetes operator" rows: one for the operator that deploys the broker or cluster (`RabbitmqCluster`, ArtemisCloud, `KalahariCluster`), one for the topology. The "Topology manifest" row names the broker formats.
 
 ---
 

@@ -164,10 +164,17 @@ import { RouterLink } from '@angular/router';
           <td><code>kalahari.toml</code></td>
         </tr>
         <tr>
-          <td><a routerLink="/broker-topology">Kubernetes operator</a></td>
+          <td><a routerLink="/broker-topology">Kubernetes operator — broker / cluster</a></td>
+          <td>Cluster Operator: <code>RabbitmqCluster</code></td>
+          <td>ArtemisCloud: <code>ActiveMQArtemis</code> (<code>BrokerCluster</code> on its main branch)</td>
+          <td>no operator</td>
+          <td>Kalahari operator: <code>KalahariCluster</code>, one node or a Raft cluster</td>
+        </tr>
+        <tr>
+          <td><a routerLink="/broker-topology">Kubernetes operator — topology</a></td>
           <td>Messaging Topology Operator: <code>Queue</code>, <code>Exchange</code>, <code>Binding</code>
             per service, in the manifest</td>
-          <td>ArtemisCloud: the manifest's <code>broker.properties</code> lines in the broker resource's
+          <td>the manifest's <code>broker.properties</code> lines in the broker resource's
             <code>spec.brokerProperties</code>, broker-wide</td>
           <td>no operator</td>
           <td>Kalahari operator: <code>KalahariAddress</code>, <code>KalahariUser</code>,

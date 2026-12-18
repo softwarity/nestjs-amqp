@@ -432,7 +432,7 @@ class KalahariOperatorGenerator implements TopologyManifestGenerator {
 
   generate(m: TopologyManifest): string {
     const docs: string[] = [];
-    const broker = `  brokerRef:\n    name: kalahari                 # your KalahariBroker`;
+    const broker = `  brokerRef:\n    name: kalahari                 # your KalahariBroker (a KalahariCluster writes one of its name)`;
     const resource = (kind: string, name: string, spec: string[]): string =>
       [`apiVersion: kalahari.softwarity.io/v1alpha1`, `kind: ${kind}`, `metadata:`, `  name: ${name}`, `spec:`, broker, ...spec].join('\n');
     const { queues, broadcast, topics } = grouped(m);

@@ -265,9 +265,10 @@ volumes:
     <h3>Kubernetes — Messaging Topology Operator</h3>
 
     <p>
-      With RabbitMQ's
+      RabbitMQ's <a href="https://www.rabbitmq.com/kubernetes/operator/operator-overview">Cluster
+      Operator</a> deploys the broker, a <code>RabbitmqCluster</code>. With its
       <a href="https://www.rabbitmq.com/kubernetes/operator/using-topology-operator">Messaging Topology
-      Operator</a>, each service declares its destinations in its own Helm chart: <code>Queue</code>,
+      Operator</a>, each service then declares its destinations in its own Helm chart: <code>Queue</code>,
       <code>Exchange</code> and <code>Binding</code> resources, plus <code>User</code> and
       <code>Permission</code> for its credentials and grants. <code>emitTopologyManifest</code> writes
       them for you (<code>&lt;broker&gt;.rabbitmq-operator.yaml</code>); an excerpt for the topology above:
@@ -366,7 +367,8 @@ addressSettings.#.autoCreateAddresses=false</app-code>
     <h3>Kubernetes — ArtemisCloud operator</h3>
 
     <p>
-      The <a href="https://arkmq.org/">ArtemisCloud operator</a> takes the same broker properties: each
+      The <a href="https://arkmq.org/">ArtemisCloud operator</a> deploys the broker and takes the same
+      broker properties: each
       line becomes an item of <code>spec.brokerProperties</code> in the broker's resource —
       <code>ActiveMQArtemis</code> in the released operator (2.2), whose <code>ActiveMQArtemisAddress</code>
       resource is deprecated in favour of these properties; <code>BrokerCluster</code>, its successor
@@ -508,8 +510,11 @@ acceptorConfigurations.amqpsext.params.securityDomain=cert</app-code>
     <h3>Kubernetes — each service declares its own destinations</h3>
 
     <p>
-      With the <a href="https://softwarity.github.io/kalahari-operator/">Kalahari operator</a>, a
-      service's Helm chart declares what it uses next to its Deployment: a
+      The <a href="https://softwarity.github.io/kalahari-operator/">Kalahari operator</a> deploys the
+      broker — a <code>KalahariCluster</code>, one node or a Raft cluster of three and more — and writes
+      the <code>KalahariBroker</code> of the same name that <code>brokerRef</code> names; it also
+      connects to a broker deployed otherwise, through a <code>KalahariBroker</code> you write. A
+      service's Helm chart then declares what it uses next to its Deployment: a
       <code>KalahariAddress</code> per destination, a <code>KalahariUser</code> whose generated
       credentials land in a Secret, and a <code>KalahariPermission</code> with its grants. The operator
       applies them through the broker's admin API, and removes them with the resources.
