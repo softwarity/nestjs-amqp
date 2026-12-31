@@ -2,6 +2,8 @@
 
 ## NEXT RELEASE
 
+Maintenance release: no change in the package, only in the tools it is developed with.
+
 ---
 
 ## 1.4.2
