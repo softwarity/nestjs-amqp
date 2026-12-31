@@ -1,5 +1,5 @@
-name: Unit tests
-run-name: ${{ github.actor }} run unit tests on ${{ github.repository }}
+name: CI
+run-name: ${{ github.actor }} run CI on ${{ github.repository }}
 on:
   workflow_dispatch:
   push:
@@ -153,7 +153,7 @@ jobs:
           code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $id" \
             "https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/${name/\//%2f}")
           if [ "$code" != 200 ] && [ "$code" != 201 ]; then
-            echo "::error::npm answered $code: $name has no trusted publisher for ${GITHUB_REPOSITORY}, unit-tests.yml, environment release"
+            echo "::error::npm answered $code: $name has no trusted publisher for ${GITHUB_REPOSITORY}, main.yml, environment release"
             exit 1
           fi
           echo "npm $(npm --version) will publish $name without a token"

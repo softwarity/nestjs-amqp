@@ -37,7 +37,7 @@ Declare the queues you intend to use (a stream for replies, work queues for your
 Releases go through the [`softwarity/release-flow`](https://github.com/softwarity/release-flow) action. Never bump the version or write a version heading by hand.
 
 1. Describe every change under `## NEXT RELEASE` in `RELEASE_NOTES.md`.
-2. Push to `main`. The *Unit tests* workflow lints, tests, builds and packs the package, then waits on the job **Release (approve to publish)**.
+2. Push to `main`. The *CI* workflow lints, tests, builds and packs the package, then waits on the job **Release (approve to publish)**.
 3. Once the broker workflows are green too, approve that job (**Review deployments**). An empty comment is a `patch`; write `minor` or `major` otherwise.
 4. The job bumps `package.json`, renames `## NEXT RELEASE` to the new version, reopens an empty one, tags `vX.Y.Z`, publishes to npm the very package that was tested, and creates the GitHub Release from those notes.
 
@@ -45,4 +45,4 @@ Not approving costs nothing. A commit whose message contains `[skip release]` of
 
 ### No npm token
 
-npm trusts this repository's `unit-tests.yml`, in the `release` environment (npmjs.com → package → Settings → Trusted publishing). There is no secret to renew.
+npm trusts this repository's `main.yml`, in the `release` environment (npmjs.com → package → Settings → Trusted publishing). There is no secret to renew.
