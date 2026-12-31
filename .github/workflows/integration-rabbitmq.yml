@@ -1,5 +1,6 @@
 name: Integration tests (RabbitMQ)
 on:
+  workflow_dispatch:
   push:
     branches:
       - '*'

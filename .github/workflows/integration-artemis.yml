@@ -1,5 +1,6 @@
 name: Integration tests (Artemis)
 on:
+  workflow_dispatch:
   push:
     branches:
       - '*'
