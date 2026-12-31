@@ -78,9 +78,9 @@
     "@typescript-eslint/eslint-plugin": "^8.20.0",
     "@typescript-eslint/parser": "^8.20.0",
     "bson": "^7.2.0",
-    "eslint": "^9.18.0",
-    "eslint-config-prettier": "^9.1.0",
-    "eslint-plugin-prettier": "^5.2.1",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.3.0",
+    "eslint-plugin-prettier": "^5.5.7",
     "jest": "^30.5.1",
     "prettier": "^3.4.2",
     "reflect-metadata": "^0.2.2",
@@ -92,5 +92,9 @@
   },
   "publishConfig": {
     "access": "public"
+  },
+  "overrides": {
+    "glob": "^15.0.20",
+    "minimatch": "^11.0.31"
   }
 }
